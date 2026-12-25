@@ -12,10 +12,16 @@ const HOST = process.env.HOST || '0.0.0.0';
 const MUSIC_DIR = path.resolve(process.env.MUSIC_DIR || path.join(os.homedir(), 'Music'));
 const DATA_DIR = path.join(MUSIC_DIR, '.spotifree');
 const COVERS_DIR = path.join(DATA_DIR, 'covers');
+const LYRICS_CACHE_DIR = path.join(DATA_DIR, 'lyrics');
 const INDEX_CACHE_FILE = path.join(DATA_DIR, 'track-index.json');
 const SYNC_STATE_FILE = path.join(DATA_DIR, 'library-state.json');
+const LRCLIB_BASE_URL = (process.env.LRCLIB_BASE_URL || 'https://lrclib.net').replace(/\/+$/, '');
+const NEGATIVE_LYRICS_TTL_MS = 7 * 24 * 60 * 60 * 1000;
+const LYRICS_CACHE_VERSION = 2;
+const LYRICS_DURATION_TOLERANCE_SEC = 4;
 
 fs.mkdirSync(COVERS_DIR, { recursive: true });
+fs.mkdirSync(LYRICS_CACHE_DIR, { recursive: true });
 
 const AUDIO_EXTENSIONS = new Set(['.mp3', '.flac', '.wav', '.ogg', '.m4a', '.aac', '.opus']);
 
@@ -288,7 +294,10 @@ function scanMusicDirectory() {
     const cached = prevCache[relPath];
     let record;
     if (cached && cached.size === stat.size && cached.mtimeMs === stat.mtimeMs) {
-      record = cached.record;
+      record = {
+        ...cached.record,
+        addedAtMs: Number(cached.record?.addedAtMs || stat.mtimeMs),
+      };
     } else {
       const parsed = extractAudioMetadata(absPath, trackId, stat.size);
       const baseName = path.basename(absPath, path.extname(absPath));
@@ -313,6 +322,7 @@ function scanMusicDirectory() {
         albumTitle,
         durationSec: parsed.durationSec,
         addedAt: new Date(stat.mtimeMs).toISOString().slice(0, 10),
+        addedAtMs: stat.mtimeMs,
         color,
         secondaryColor,
         coverExt: parsed.coverExt || '',
@@ -354,6 +364,14 @@ function sendJson(res, status, data) {
   res.end(body);
 }
 
+function sortNasTracksOldestFirst(list) {
+  return [...list].sort(
+    (a, b) =>
+      Number(a.addedAtMs || 0) - Number(b.addedAtMs || 0) ||
+      String(a.relPath || '').localeCompare(String(b.relPath || '')),
+  );
+}
+
 function formatNasTrackForClient(entry) {
   return {
     id: entry.id,
@@ -371,7 +389,274 @@ function formatNasTrackForClient(entry) {
   };
 }
 
-const server = http.createServer((req, res) => {
+function isUnknownArtist(name) {
+  const norm = String(name || '').trim().toLowerCase();
+  return (
+    !norm ||
+    norm === 'local artist' ||
+    norm === 'unknown artist' ||
+    norm === 'unknown' ||
+    norm === 'pi nas library' ||
+    norm === 'various artists'
+  );
+}
+
+function stripTrackNumberPrefix(str) {
+  return String(str || '').replace(/^\s*\d{1,3}\s*(?:[-._)]|\s+-\s+)\s*/, '').trim();
+}
+
+function cleanTrackTitleForLyrics(rawTitle) {
+  return stripTrackNumberPrefix(
+    String(rawTitle || '').replace(/\.(?:mp3|flac|wav|ogg|m4a|aac|opus)$/i, ''),
+  )
+    .replace(
+      /\s*[\(\[]\s*(?:official\s*(?:music\s*)?(?:audio|video|lyric\s*video|visualizer)|lyrics?\s*(?:video)?|audio|video|visualizer|music\s*video|mv|hd|hq|4k|8k|remaster(?:ed)?(?:\s*\d{4})?|explicit|clean|radio\s*edit|full\s*song|topic)\s*[\)\]]/gi,
+      '',
+    )
+    .replace(
+      /\s*[-|]\s*(?:official\s*(?:music\s*)?(?:audio|video)|lyrics?\s*(?:video)?|audio|video)\s*$/gi,
+      '',
+    )
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function splitArtistAndTitleCandidate(raw) {
+  const stem = stripTrackNumberPrefix(
+    String(raw || '').replace(/\.(?:mp3|flac|wav|ogg|m4a|aac|opus)$/i, ''),
+  );
+  const sepMatch = /\s+[-–—]\s+/.exec(stem);
+  if (!sepMatch) return null;
+  const artist = stem.slice(0, sepMatch.index).trim();
+  const title = stem.slice(sepMatch.index + sepMatch[0].length).trim();
+  if (!artist || !title || isUnknownArtist(artist)) return null;
+  return { artist, title };
+}
+
+function resolveLyricsQueryMetadata({ trackName, artistName, fileName }) {
+  const rawArtistUnknown = isUnknownArtist(artistName);
+  let resolvedArtist = rawArtistUnknown ? '' : String(artistName || '').trim();
+  let resolvedTitle = String(trackName || '').trim();
+
+  if (rawArtistUnknown) {
+    const parsedFromFile = fileName ? splitArtistAndTitleCandidate(fileName) : null;
+    const parsedFromTrack = !parsedFromFile ? splitArtistAndTitleCandidate(resolvedTitle) : null;
+    const parsed = parsedFromFile || parsedFromTrack;
+    if (parsed) {
+      resolvedArtist = parsed.artist;
+      resolvedTitle = parsed.title;
+    }
+  }
+
+  const cleanedTitle = cleanTrackTitleForLyrics(resolvedTitle) || resolvedTitle;
+  return {
+    trackName: cleanedTitle,
+    artistName: resolvedArtist,
+    rawArtistUnknown,
+  };
+}
+
+function clearLegacyLyricsCache() {
+  try {
+    const entries = fs.readdirSync(LYRICS_CACHE_DIR, { withFileTypes: true });
+    for (const entry of entries) {
+      if (!entry.isFile() || !entry.name.endsWith('.json')) continue;
+      const full = path.join(LYRICS_CACHE_DIR, entry.name);
+      try {
+        const data = JSON.parse(fs.readFileSync(full, 'utf8'));
+        if (!data || Number(data.cacheVersion || 0) < LYRICS_CACHE_VERSION) {
+          fs.unlinkSync(full);
+        }
+      } catch {
+        try {
+          fs.unlinkSync(full);
+        } catch {
+          // Ignore unlink failure
+        }
+      }
+    }
+  } catch {
+    // Ignore directory read error
+  }
+}
+
+clearLegacyLyricsCache();
+
+function getLyricsCachePath(trackName, artistName, albumName, durationSec) {
+  const cleanAlbum =
+    albumName && albumName !== 'Pi NAS Storage' && albumName !== 'Local Files'
+      ? albumName.trim().toLowerCase()
+      : '';
+  const key = JSON.stringify([
+    `v${LYRICS_CACHE_VERSION}`,
+    cleanTrackTitleForLyrics(trackName).toLowerCase(),
+    (artistName || '').trim().toLowerCase(),
+    cleanAlbum,
+    durationSec > 0 ? Math.round(durationSec) : 0,
+  ]);
+  const hash = crypto.createHash('sha1').update(key).digest('hex');
+  return path.join(LYRICS_CACHE_DIR, `${hash}.json`);
+}
+
+function readLyricsCache(cachePath) {
+  try {
+    if (!fs.existsSync(cachePath)) return null;
+    const data = JSON.parse(fs.readFileSync(cachePath, 'utf8'));
+    if (!data || Number(data.cacheVersion || 0) < LYRICS_CACHE_VERSION) {
+      return null;
+    }
+    if (data.found === false) {
+      const age = Date.now() - Number(data.cachedAt || 0);
+      if (age > NEGATIVE_LYRICS_TTL_MS) return null;
+    }
+    return data;
+  } catch {
+    return null;
+  }
+}
+
+function writeLyricsCache(cachePath, payload) {
+  try {
+    const tmp = `${cachePath}.tmp`;
+    fs.writeFileSync(
+      tmp,
+      JSON.stringify({ ...payload, cacheVersion: LYRICS_CACHE_VERSION }, null, 2),
+    );
+    fs.renameSync(tmp, cachePath);
+  } catch {
+    // Ignore disk write failure on read-only media
+  }
+}
+
+function pickBestLrclibCandidate(items, durationSec, artistName, albumName) {
+  if (!Array.isArray(items) || items.length === 0) return null;
+
+  const cleanArtist = (artistName || '').trim().toLowerCase();
+  const cleanAlbum =
+    albumName && albumName !== 'Pi NAS Storage' && albumName !== 'Local Files'
+      ? albumName.trim().toLowerCase()
+      : '';
+
+  // Strictly require candidate duration within ±4 seconds when durationSec is known
+  const durationPool =
+    durationSec > 0
+      ? items.filter(
+          (item) =>
+            typeof item.duration === 'number' &&
+            Number.isFinite(item.duration) &&
+            Math.abs(item.duration - durationSec) <= LYRICS_DURATION_TOLERANCE_SEC,
+        )
+      : items;
+
+  if (durationPool.length === 0) return null;
+
+  const usable = durationPool.filter(
+    (item) =>
+      (typeof item.syncedLyrics === 'string' && item.syncedLyrics.trim().length > 0) ||
+      (typeof item.plainLyrics === 'string' && item.plainLyrics.trim().length > 0) ||
+      Boolean(item.instrumental),
+  );
+  if (usable.length === 0) return null;
+
+  const scoreCandidate = (item) => {
+    const hasSynced = typeof item.syncedLyrics === 'string' && item.syncedLyrics.trim().length > 0;
+    const hasPlain = typeof item.plainLyrics === 'string' && item.plainLyrics.trim().length > 0;
+    const contentTier = hasSynced ? 2 : hasPlain ? 1 : 0;
+
+    const itemArtist = typeof item.artistName === 'string' ? item.artistName.trim().toLowerCase() : '';
+    const artistBonus =
+      cleanArtist && itemArtist
+        ? itemArtist === cleanArtist
+          ? 2
+          : itemArtist.includes(cleanArtist) || cleanArtist.includes(itemArtist)
+            ? 1
+            : 0
+        : 0;
+
+    const itemAlbum = typeof item.albumName === 'string' ? item.albumName.trim().toLowerCase() : '';
+    const albumBonus = cleanAlbum && itemAlbum === cleanAlbum ? 1 : 0;
+
+    const durationDiff =
+      durationSec > 0 && typeof item.duration === 'number'
+        ? Math.abs(item.duration - durationSec)
+        : 0;
+
+    return { contentTier, artistBonus, albumBonus, durationDiff };
+  };
+
+  const ranked = [...usable].sort((a, b) => {
+    const sa = scoreCandidate(a);
+    const sb = scoreCandidate(b);
+    if (sb.contentTier !== sa.contentTier) return sb.contentTier - sa.contentTier;
+    if (sb.artistBonus !== sa.artistBonus) return sb.artistBonus - sa.artistBonus;
+    if (sb.albumBonus !== sa.albumBonus) return sb.albumBonus - sa.albumBonus;
+    return sa.durationDiff - sb.durationDiff;
+  });
+
+  return ranked[0] || null;
+}
+
+async function fetchLyricsFromLrclib({ trackName, artistName, albumName, durationSec }) {
+  const headers = {
+    'User-Agent': 'SpotiFree/1.0 (https://github.com/spotifree)',
+    Accept: 'application/json',
+  };
+
+  const cleanedTrack = cleanTrackTitleForLyrics(trackName) || trackName.trim();
+  const useArtist = isUnknownArtist(artistName) ? '' : String(artistName || '').trim();
+  const useAlbum =
+    albumName && albumName !== 'Pi NAS Storage' && albumName !== 'Local Files'
+      ? albumName.trim()
+      : '';
+
+  const queries = [];
+  const pushQuery = (paramsObj) => {
+    const qs = new URLSearchParams(paramsObj).toString();
+    if (!queries.includes(qs)) queries.push(qs);
+  };
+
+  if (useArtist) {
+    if (useAlbum) {
+      pushQuery({ track_name: cleanedTrack, artist_name: useArtist, album_name: useAlbum });
+    }
+    pushQuery({ track_name: cleanedTrack, artist_name: useArtist });
+  } else if (useAlbum) {
+    pushQuery({ track_name: cleanedTrack, album_name: useAlbum });
+  }
+  pushQuery({ track_name: cleanedTrack });
+  pushQuery({ q: useArtist ? `${useArtist} ${cleanedTrack}` : cleanedTrack });
+
+  for (const qs of queries) {
+    const searchRes = await fetch(`${LRCLIB_BASE_URL}/api/search?${qs}`, {
+      headers,
+      signal: AbortSignal.timeout(8000),
+    });
+
+    if (searchRes.ok) {
+      const list = await searchRes.json();
+      const best = pickBestLrclibCandidate(list, durationSec, useArtist, useAlbum);
+      if (best) {
+        return {
+          found: true,
+          syncedLyrics: best.syncedLyrics || null,
+          plainLyrics: best.plainLyrics || null,
+          instrumental: Boolean(best.instrumental),
+        };
+      }
+    } else if (searchRes.status !== 404) {
+      throw new Error(`LRCLIB search HTTP ${searchRes.status}`);
+    }
+  }
+
+  return {
+    found: false,
+    syncedLyrics: null,
+    plainLyrics: null,
+    instrumental: false,
+  };
+}
+
+const server = http.createServer(async (req, res) => {
   const urlObj = new URL(req.url || '/', `http://${req.headers.host || 'localhost'}`);
   const pathname = decodeURIComponent(urlObj.pathname);
 
@@ -388,17 +673,17 @@ const server = http.createServer((req, res) => {
     });
   }
 
-  // --- 2. List All NAS Tracks ---
+  // --- 2. List All NAS Tracks (oldest first -> newly imported songs appear at the bottom) ---
   if (req.method === 'GET' && pathname === '/api/nas/tracks') {
-    const tracks = Array.from(trackRegistry.values())
-      .sort((a, b) => b.addedAt.localeCompare(a.addedAt) || a.title.localeCompare(b.title))
-      .map(formatNasTrackForClient);
+    const tracks = sortNasTracksOldestFirst(Array.from(trackRegistry.values())).map(
+      formatNasTrackForClient,
+    );
     return sendJson(res, 200, { tracks });
   }
 
   // --- 3. Trigger Rescan of ~/Music ---
   if (req.method === 'POST' && pathname === '/api/nas/rescan') {
-    const scanned = scanMusicDirectory();
+    const scanned = sortNasTracksOldestFirst(scanMusicDirectory());
     const disk = getStorageStats();
     return sendJson(res, 200, {
       tracks: scanned.map(formatNasTrackForClient),
@@ -471,6 +756,96 @@ const server = http.createServer((req, res) => {
       'Cache-Control': 'public, max-age=604800',
     });
     return fs.createReadStream(coverPath).pipe(res);
+  }
+
+  // --- 5b. Custom Playlist Cover Art Upload / Serve / Delete ---
+  if (pathname.startsWith('/api/nas/playlist-cover/')) {
+    const rawId = pathname.slice('/api/nas/playlist-cover/'.length);
+    const safeId = rawId.replace(/[^a-zA-Z0-9_-]/g, '');
+    if (!safeId) {
+      return sendJson(res, 400, { error: 'Invalid playlist id' });
+    }
+
+    const coverExts = ['.jpg', '.png', '.webp'];
+    const findExistingCover = () => {
+      for (const ext of coverExts) {
+        const p = path.join(COVERS_DIR, `playlist-${safeId}${ext}`);
+        if (fs.existsSync(p)) return { path: p, ext };
+      }
+      return null;
+    };
+
+    if (req.method === 'GET') {
+      const existing = findExistingCover();
+      if (!existing) {
+        res.writeHead(404);
+        return res.end('No playlist cover');
+      }
+      res.writeHead(200, {
+        'Content-Type': MIME_TYPES[existing.ext] || 'image/jpeg',
+        'Cache-Control': 'public, max-age=31536000, immutable',
+      });
+      return fs.createReadStream(existing.path).pipe(res);
+    }
+
+    if (req.method === 'DELETE') {
+      for (const ext of coverExts) {
+        const p = path.join(COVERS_DIR, `playlist-${safeId}${ext}`);
+        try {
+          if (fs.existsSync(p)) fs.unlinkSync(p);
+        } catch {
+          // Ignore unlink error
+        }
+      }
+      return sendJson(res, 200, { ok: true });
+    }
+
+    if (req.method === 'PUT' || req.method === 'POST') {
+      const ct = String(req.headers['content-type'] || 'image/jpeg').toLowerCase();
+      const ext = ct.includes('png') ? '.png' : ct.includes('webp') ? '.webp' : '.jpg';
+      const chunks = [];
+      let totalBytes = 0;
+      const MAX_COVER_BYTES = 5 * 1024 * 1024;
+      let aborted = false;
+
+      req.on('data', (chunk) => {
+        if (aborted) return;
+        totalBytes += chunk.length;
+        if (totalBytes > MAX_COVER_BYTES) {
+          aborted = true;
+          sendJson(res, 413, { error: 'Cover image exceeds 5 MB limit' });
+          req.destroy();
+          return;
+        }
+        chunks.push(chunk);
+      });
+
+      req.on('end', () => {
+        if (aborted) return;
+        if (totalBytes === 0) {
+          return sendJson(res, 400, { error: 'Empty image payload' });
+        }
+        try {
+          for (const oldExt of coverExts) {
+            const oldPath = path.join(COVERS_DIR, `playlist-${safeId}${oldExt}`);
+            if (oldExt !== ext && fs.existsSync(oldPath)) {
+              fs.unlinkSync(oldPath);
+            }
+          }
+          const dest = path.join(COVERS_DIR, `playlist-${safeId}${ext}`);
+          const tmp = `${dest}.tmp`;
+          fs.writeFileSync(tmp, Buffer.concat(chunks));
+          fs.renameSync(tmp, dest);
+          sendJson(res, 200, {
+            ok: true,
+            coverUrl: `/api/nas/playlist-cover/${safeId}?v=${Date.now()}`,
+          });
+        } catch {
+          sendJson(res, 500, { error: 'Failed to save playlist cover' });
+        }
+      });
+      return;
+    }
   }
 
   // --- 6. Stream Upload Audio File from PC or Phone Directly onto Pi SD Card ---
@@ -551,6 +926,72 @@ const server = http.createServer((req, res) => {
         }
       });
       return;
+    }
+  }
+
+  // --- 7b. Lyrics Lookup (Local Pi Cache v2 -> LRCLIB with strict ±4s matching + Negative Caching) ---
+  if (req.method === 'GET' && pathname === '/api/lyrics') {
+    const rawTrackName = (urlObj.searchParams.get('track_name') || '').trim();
+    const rawArtistName = (urlObj.searchParams.get('artist_name') || '').trim();
+    const albumName = (urlObj.searchParams.get('album_name') || '').trim();
+    const trackId = (urlObj.searchParams.get('track_id') || '').trim();
+    const registryEntry = trackId ? trackRegistry.get(trackId) : null;
+    const fileName =
+      (urlObj.searchParams.get('file_name') || '').trim() || registryEntry?.fileName || '';
+    const durationRaw = Number(urlObj.searchParams.get('duration') || registryEntry?.durationSec || 0);
+    const durationSec = Number.isFinite(durationRaw) && durationRaw > 0 ? Math.round(durationRaw) : 0;
+    const bypassCache = urlObj.searchParams.get('refresh') === '1';
+
+    if (!rawTrackName && !fileName) {
+      return sendJson(res, 400, { error: 'track_name is required' });
+    }
+
+    const resolved = resolveLyricsQueryMetadata({
+      trackName: rawTrackName || fileName,
+      artistName: rawArtistName,
+      fileName,
+    });
+
+    const cachePath = getLyricsCachePath(
+      resolved.trackName,
+      resolved.artistName,
+      albumName,
+      durationSec,
+    );
+    if (!bypassCache) {
+      const cached = readLyricsCache(cachePath);
+      if (cached) {
+        return sendJson(res, 200, {
+          found: Boolean(cached.found),
+          syncedLyrics: cached.syncedLyrics || null,
+          plainLyrics: cached.plainLyrics || null,
+          instrumental: Boolean(cached.instrumental),
+          source: cached.found ? 'cache' : 'cache-miss',
+        });
+      }
+    }
+
+    try {
+      const result = await fetchLyricsFromLrclib({
+        trackName: resolved.trackName,
+        artistName: resolved.artistName,
+        albumName,
+        durationSec,
+      });
+      writeLyricsCache(cachePath, { ...result, cachedAt: Date.now() });
+      return sendJson(res, 200, {
+        ...result,
+        source: result.found ? 'lrclib' : 'lrclib-miss',
+      });
+    } catch {
+      // Do not negative-cache transient network/upstream errors
+      return sendJson(res, 200, {
+        found: false,
+        syncedLyrics: null,
+        plainLyrics: null,
+        instrumental: false,
+        source: 'error',
+      });
     }
   }
 

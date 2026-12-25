@@ -1,4 +1,5 @@
 import { Track } from '../types';
+import { EQ_BANDS, clampEqGain } from './eqPresets';
 
 function midiToFreq(midi: number): number {
   return 440 * Math.pow(2, (midi - 69) / 12);
@@ -12,16 +13,22 @@ function midiToFreq(midi: number): number {
  */
 export class SpotiFreeAudioEngine {
   private ctx: AudioContext | null = null;
+  private inputNode: GainNode | null = null;
+  private eqFilters: BiquadFilterNode[] = [];
+  private limiter: DynamicsCompressorNode | null = null;
   private masterGain: GainNode | null = null;
   private analyser: AnalyserNode | null = null;
   private noiseBuffer: AudioBuffer | null = null;
 
   private htmlAudio: HTMLAudioElement | null = null;
   private htmlSourceNode: MediaElementAudioSourceNode | null = null;
+  private loadedAudioUrl = '';
 
   private currentTrack: Track | null = null;
   private isPlaying = false;
   private volume = 0.78;
+  private eqEnabled = false;
+  private eqGains: number[] = [0, 0, 0, 0, 0];
   private positionSec = 0;
   private lastTickMs = 0;
 
@@ -42,6 +49,27 @@ export class SpotiFreeAudioEngine {
 
     if (!this.ctx) {
       this.ctx = new AudioCtx();
+      this.inputNode = this.ctx.createGain();
+      this.inputNode.gain.value = 1;
+
+      this.eqFilters = EQ_BANDS.map((band, idx) => {
+        const filter = this.ctx!.createBiquadFilter();
+        filter.type = band.type;
+        filter.frequency.value = band.freq;
+        if (band.type === 'peaking') {
+          filter.Q.value = 1.0;
+        }
+        filter.gain.value = this.eqEnabled ? clampEqGain(this.eqGains[idx] ?? 0) : 0;
+        return filter;
+      });
+
+      this.limiter = this.ctx.createDynamicsCompressor();
+      this.limiter.threshold.value = -1.5;
+      this.limiter.knee.value = 6;
+      this.limiter.ratio.value = 10;
+      this.limiter.attack.value = 0.003;
+      this.limiter.release.value = 0.15;
+
       this.masterGain = this.ctx.createGain();
       this.masterGain.gain.value = this.volume;
 
@@ -49,6 +77,13 @@ export class SpotiFreeAudioEngine {
       this.analyser.fftSize = 64;
       this.analyser.smoothingTimeConstant = 0.78;
 
+      let prev: AudioNode = this.inputNode;
+      for (const filter of this.eqFilters) {
+        prev.connect(filter);
+        prev = filter;
+      }
+      prev.connect(this.limiter);
+      this.limiter.connect(this.masterGain);
       this.masterGain.connect(this.analyser);
       this.analyser.connect(this.ctx.destination);
 
@@ -96,6 +131,24 @@ export class SpotiFreeAudioEngine {
     }
   }
 
+  private connectHtmlAudioToGraph(forceMobile = false): void {
+    if (!this.htmlAudio || this.htmlSourceNode) return;
+    const isMobileViewport =
+      typeof window !== 'undefined' && window.matchMedia?.('(max-width: 768px)').matches;
+    if (isMobileViewport && !forceMobile && !this.eqEnabled) return;
+
+    const ctx = this.ensureContext();
+    if (ctx && this.inputNode) {
+      try {
+        this.htmlSourceNode = ctx.createMediaElementSource(this.htmlAudio);
+        this.htmlSourceNode.connect(this.inputNode);
+        this.htmlAudio.volume = 1;
+      } catch {
+        // Fallback to native element output if already connected
+      }
+    }
+  }
+
   private setupHtmlAudio(url: string): void {
     if (typeof window === 'undefined') return;
     if (!this.htmlAudio) {
@@ -106,19 +159,28 @@ export class SpotiFreeAudioEngine {
         this.onEndedCallback?.();
       });
     }
-    if (this.htmlAudio.src !== url) {
+    const resolvedUrl = new URL(url, window.location.href).href;
+    if (this.loadedAudioUrl !== resolvedUrl && this.htmlAudio.src !== resolvedUrl) {
       this.htmlAudio.src = url;
+      this.loadedAudioUrl = resolvedUrl;
     }
-    const isMobileViewport =
-      typeof window !== 'undefined' && window.matchMedia?.('(max-width: 768px)').matches;
-    const ctx = this.ensureContext();
-    if (ctx && this.masterGain && !this.htmlSourceNode && !isMobileViewport) {
-      try {
-        this.htmlSourceNode = ctx.createMediaElementSource(this.htmlAudio);
-        this.htmlSourceNode.connect(this.masterGain);
-      } catch {
-        // Fallback to native element output if already connected
-      }
+    this.connectHtmlAudioToGraph(this.eqEnabled);
+  }
+
+  public setEqualizer(enabled: boolean, gains: number[]): void {
+    this.eqEnabled = Boolean(enabled);
+    this.eqGains = EQ_BANDS.map((_, i) => clampEqGain(gains[i] ?? 0));
+
+    if (this.eqEnabled && this.htmlAudio && !this.htmlSourceNode) {
+      this.connectHtmlAudioToGraph(true);
+    }
+
+    if (this.ctx && this.eqFilters.length === EQ_BANDS.length) {
+      const now = this.ctx.currentTime;
+      this.eqFilters.forEach((filter, idx) => {
+        const targetDb = this.eqEnabled ? this.eqGains[idx] : 0;
+        filter.gain.setTargetAtTime(targetDb, now, 0.02);
+      });
     }
   }
 
@@ -129,7 +191,8 @@ export class SpotiFreeAudioEngine {
     this.lastTickMs = performance.now();
 
     if (this.currentTrack.audioUrl && this.htmlAudio) {
-      this.htmlAudio.volume = 1;
+      this.connectHtmlAudioToGraph(this.eqEnabled);
+      this.htmlAudio.volume = this.htmlSourceNode ? 1 : this.volume;
       void this.htmlAudio.play().catch(() => {
         this.isPlaying = false;
       });
@@ -148,6 +211,9 @@ export class SpotiFreeAudioEngine {
   public pause(): void {
     this.isPlaying = false;
     if (this.htmlAudio && this.currentTrack?.audioUrl) {
+      if (Number.isFinite(this.htmlAudio.currentTime)) {
+        this.positionSec = this.htmlAudio.currentTime;
+      }
       this.htmlAudio.pause();
     }
     this.stopScheduler();

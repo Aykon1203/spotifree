@@ -1,25 +1,22 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { CoverArt } from './CoverArt';
+import { CoverArt, MosaicTile, resolvePlaylistCover } from './CoverArt';
 import {
   CloseIcon,
   EditPencilIcon,
   FolderIcon,
   LikedCheckIcon,
   PauseIcon,
+  PinIcon,
   PlayIcon,
   PlusIcon,
   SearchIcon,
   ShuffleIcon,
-  VerifiedBadgeIcon,
 } from './Icons';
 import { TrackTable } from './TrackTable';
-import { BROWSE_CATEGORIES } from '../data/catalog';
-import {
-  formatCompactNumber,
-  formatDuration,
-  searchCatalog,
-  useSpotiFree,
-} from '../state/store';
+import { SwipeToQueueRow } from './SwipeToQueueRow';
+import { TrackOptionsSheet } from './TrackOptionsSheet';
+import { getActiveLyricIndex } from '../state/lyricsLogic';
+import { formatDuration, searchCatalog, useSpotiFree } from '../state/store';
 import { HomeFeedChip, SearchCategoryChip, Track } from '../types';
 
 function getGreeting(): string {
@@ -48,6 +45,8 @@ export const MainView: React.FC = () => {
     getAlbum,
     getPlaylist,
     currentTrack,
+    currentTrackLyrics,
+    refreshCurrentTrackLyrics,
     isPlaying,
     progressSec,
     contextPath,
@@ -71,9 +70,11 @@ export const MainView: React.FC = () => {
     removeRecentSearch,
     clearRecentSearches,
     setEditingPlaylistId,
-    deleteCustomPlaylist,
+    setDeletingPlaylistId,
     createCustomPlaylist,
     addTrackToPlaylist,
+    togglePinPlaylist,
+    addToQueue,
     importLocalFiles,
   } = useSpotiFree();
 
@@ -82,10 +83,12 @@ export const MainView: React.FC = () => {
   const [playlistFilter, setPlaylistFilter] = useState('');
   const [hoveredAccent, setHoveredAccent] = useState<string | null>(null);
   const [scrolledPastHero, setScrolledPastHero] = useState(false);
+  const [optionsTrack, setOptionsTrack] = useState<Track | null>(null);
 
   const mainScrollRef = useRef<HTMLDivElement | null>(null);
   const activeLyricRef = useRef<HTMLButtonElement | null>(null);
   const localDropInputRef = useRef<HTMLInputElement | null>(null);
+  const homeUploadInputRef = useRef<HTMLInputElement | null>(null);
 
   // Reset scroll position and local filter when route changes
   useEffect(() => {
@@ -94,14 +97,28 @@ export const MainView: React.FC = () => {
     setScrolledPastHero(false);
   }, [currentPath]);
 
-  // Auto-scroll active lyric line into center view
+  const activeLyricIdx = useMemo(
+    () =>
+      currentTrackLyrics.status === 'synced'
+        ? getActiveLyricIndex(currentTrackLyrics.syncedLines, progressSec)
+        : -1,
+    [currentTrackLyrics.status, currentTrackLyrics.syncedLines, progressSec],
+  );
+
+  // Auto-scroll active lyric line into center view only when the active line changes
   useEffect(() => {
-    if (currentPath === '/lyrics' && activeLyricRef.current) {
+    if (
+      currentPath === '/lyrics' &&
+      currentTrack &&
+      currentTrackLyrics.status === 'synced' &&
+      activeLyricIdx >= 0 &&
+      activeLyricRef.current
+    ) {
       activeLyricRef.current.scrollIntoView({ behavior: 'smooth', block: 'center' });
     }
-  }, [currentPath, progressSec, currentTrack.id]);
+  }, [currentPath, currentTrack?.id, currentTrackLyrics.status, activeLyricIdx]);
 
-  // Determine dynamic header color for OKLCH ambient gradient
+  // Determine dynamic header color for ambient gradient
   const ambientColor = useMemo(() => {
     if (hoveredAccent && currentPath === '/') return hoveredAccent;
     if (currentPath === '/collection/tracks') return '#5038a0';
@@ -115,14 +132,10 @@ export const MainView: React.FC = () => {
     if (currentPath.startsWith('/artist/')) {
       return getArtist(currentPath.slice('/artist/'.length))?.color || '#1e3264';
     }
-    if (currentPath.startsWith('/genre/')) {
-      const cat = BROWSE_CATEGORIES.find((c) => c.id === currentPath.slice('/genre/'.length));
-      return cat?.color || '#dc148c';
-    }
-    if (currentPath === '/lyrics') return currentTrack.color;
+    if (currentPath === '/lyrics') return currentTrack?.color || '#1db954';
     if (currentPath === '/profile') return '#1db954';
-    return currentTrack.color || '#2a224d';
-  }, [hoveredAccent, currentPath, getPlaylist, getAlbum, getArtist, currentTrack.color]);
+    return currentTrack?.color || '#006450';
+  }, [hoveredAccent, currentPath, getPlaylist, getAlbum, getArtist, currentTrack?.color]);
 
   const handleScroll = (e: React.UIEvent<HTMLDivElement>) => {
     setScrolledPastHero(e.currentTarget.scrollTop > 220);
@@ -130,13 +143,52 @@ export const MainView: React.FC = () => {
 
   // --- 1. LYRICS ROUTE (/lyrics) ---
   if (currentPath === '/lyrics') {
-    const lyrics = currentTrack.lyrics;
-    let activeIdx = 0;
-    for (let i = 0; i < lyrics.length; i++) {
-      if (progressSec >= lyrics[i].timeSec) {
-        activeIdx = i;
-      }
+    if (!currentTrack) {
+      return (
+        <main
+          className="main-view main-view--lyrics"
+          data-testid="lyrics-container"
+          style={{
+            background: 'linear-gradient(180deg, #006450 0%, #121212 85%)',
+          }}
+        >
+          <div className="lyrics-scroll" ref={mainScrollRef}>
+            <div className="lyrics-empty-state">
+              <p className="lyrics-empty-state__title">Play a song to view lyrics</p>
+              <p className="lyrics-empty-state__sub">
+                Synced lyrics are fetched from LRCLIB by song title and cached locally on your Pi.
+              </p>
+              <button
+                type="button"
+                className="pill-action-btn"
+                onClick={() => navigate('/collection/local-files')}
+              >
+                Open {nasStatus?.enabled ? 'Pi NAS Music' : 'Local Files'}
+              </button>
+            </div>
+          </div>
+        </main>
+      );
     }
+
+    const eyebrowText =
+      currentTrackLyrics.status === 'synced'
+        ? 'Time-Synced Lyrics • Click any line to seek'
+        : currentTrackLyrics.status === 'plain'
+          ? 'Plain Lyrics (unsynced)'
+          : currentTrackLyrics.status === 'loading'
+            ? 'Searching LRCLIB & local Pi cache…'
+            : 'Lyrics';
+
+    const sourceLabel =
+      currentTrackLyrics.source === 'cache'
+        ? 'Cached locally on your Raspberry Pi (via LRCLIB)'
+        : currentTrackLyrics.source === 'lrclib'
+          ? 'Lyrics provided by LRCLIB & cached locally'
+          : 'No lyrics source available';
+
+    const hasRealAlbum =
+      currentTrack.albumTitle !== 'Pi NAS Storage' && currentTrack.albumTitle !== 'Local Files';
 
     return (
       <main
@@ -148,7 +200,7 @@ export const MainView: React.FC = () => {
       >
         <div className="lyrics-topbar">
           <div className="lyrics-topbar__meta">
-            <span className="lyrics-eyebrow">Time-Synced Lyrics • Click any line to seek</span>
+            <span className="lyrics-eyebrow">{eyebrowText}</span>
             <h2>
               {currentTrack.title} — {currentTrack.artistName}
             </h2>
@@ -156,37 +208,99 @@ export const MainView: React.FC = () => {
           <button
             type="button"
             className="pill-action-btn"
-            onClick={() => navigate(`/album/${currentTrack.albumId}`)}
+            onClick={() =>
+              navigate(hasRealAlbum ? `/album/${currentTrack.albumId}` : '/collection/local-files')
+            }
           >
-            View Album
+            {hasRealAlbum ? 'View Album' : 'Back to Library'}
           </button>
         </div>
 
         <div className="lyrics-scroll" ref={mainScrollRef}>
-          <div className="lyrics-lines">
-            {lyrics.map((line, idx) => {
-              const state =
-                idx === activeIdx ? 'is-active' : idx < activeIdx ? 'is-past' : 'is-upcoming';
-              return (
-                <button
-                  key={`${line.timeSec}-${idx}`}
-                  ref={idx === activeIdx ? activeLyricRef : null}
-                  type="button"
-                  data-testid="lyrics-line-always-visible"
-                  className={`lyric-line ${state}`}
-                  onClick={() => {
-                    seekTo(line.timeSec);
-                    if (!isPlaying) togglePlayPause();
-                  }}
-                >
-                  {line.text}
-                </button>
-              );
-            })}
-          </div>
-          <p className="lyrics-credit">
-            Lyrics & synthesis scores crafted for SpotiFree Original Catalog • {currentTrack.bpm} BPM
-          </p>
+          {currentTrackLyrics.status === 'loading' && (
+            <div className="lyrics-empty-state">
+              <p className="lyrics-empty-state__title">Looking up lyrics…</p>
+              <p className="lyrics-empty-state__sub">
+                Checking local cache and LRCLIB for {currentTrack.title}
+              </p>
+            </div>
+          )}
+
+          {currentTrackLyrics.status === 'synced' && (
+            <>
+              <div className="lyrics-lines">
+                {currentTrackLyrics.syncedLines.map((line, idx) => {
+                  const state =
+                    idx === activeLyricIdx
+                      ? 'is-active'
+                      : activeLyricIdx >= 0 && idx < activeLyricIdx
+                        ? 'is-past'
+                        : 'is-upcoming';
+                  return (
+                    <button
+                      key={`${line.timeSec}-${idx}`}
+                      ref={idx === activeLyricIdx ? activeLyricRef : null}
+                      type="button"
+                      data-testid="lyrics-line-always-visible"
+                      className={`lyric-line ${state}`}
+                      onClick={() => {
+                        seekTo(line.timeSec);
+                        if (!isPlaying) togglePlayPause();
+                      }}
+                    >
+                      {line.text}
+                    </button>
+                  );
+                })}
+              </div>
+              <p className="lyrics-credit">{sourceLabel}</p>
+            </>
+          )}
+
+          {currentTrackLyrics.status === 'plain' && (
+            <>
+              <div className="lyrics-lines lyrics-lines--plain">
+                {currentTrackLyrics.plainLines.map((line, idx) =>
+                  line === '' ? (
+                    <div key={idx} className="lyric-spacer" aria-hidden="true" />
+                  ) : (
+                    <p
+                      key={idx}
+                      data-testid="lyrics-line-always-visible"
+                      className="lyric-line lyric-line--plain"
+                    >
+                      {line}
+                    </p>
+                  ),
+                )}
+              </div>
+              <p className="lyrics-credit">{sourceLabel}</p>
+            </>
+          )}
+
+          {currentTrackLyrics.status === 'instrumental' && (
+            <div className="lyrics-empty-state">
+              <p className="lyrics-empty-state__title">Instrumental track</p>
+              <p className="lyrics-empty-state__sub">Enjoy the music — no lyrics for this track.</p>
+              <p className="lyrics-credit">{sourceLabel}</p>
+            </div>
+          )}
+
+          {(currentTrackLyrics.status === 'empty' || currentTrackLyrics.status === 'idle') && (
+            <div className="lyrics-empty-state">
+              <p className="lyrics-empty-state__title">No lyrics found</p>
+              <p className="lyrics-empty-state__sub">
+                We couldn&apos;t find synced or plain lyrics for &ldquo;{currentTrack.title}&rdquo;.
+              </p>
+              <button
+                type="button"
+                className="pill-action-btn"
+                onClick={refreshCurrentTrackLyrics}
+              >
+                Retry lookup
+              </button>
+            </div>
+          )}
         </div>
       </main>
     );
@@ -241,7 +355,7 @@ export const MainView: React.FC = () => {
       : rawTracks;
 
     const totalDurationSec = rawTracks.reduce((acc, t) => acc + t.durationSec, 0);
-    const totalMins = Math.max(1, Math.round(totalDurationSec / 60));
+    const totalMins = rawTracks.length > 0 ? Math.max(1, Math.round(totalDurationSec / 60)) : 0;
 
     const freeGb = nasStatus ? (nasStatus.freeBytes / 1073741824).toFixed(1) : null;
     const totalGb = nasStatus ? (nasStatus.totalBytes / 1073741824).toFixed(1) : null;
@@ -263,31 +377,31 @@ export const MainView: React.FC = () => {
           ? `Raspberry Pi NAS • ${nasStatus.hostname}`
           : 'Local Audio Folder'
         : playlist
-          ? playlist.isCustom
-            ? 'Public Playlist'
-            : 'Playlist'
+          ? 'Playlist'
           : album!.type;
 
     const viewDesc = isLikedView
       ? 'Every track you have saved across SpotiFree.'
       : isLocalView
         ? nasStatus?.enabled
-          ? `Streaming from ${nasStatus.musicDir} (${freeGb} GB free of ${totalGb} GB). Files uploaded from PC or phone sync across all devices.`
-          : 'Play .mp3, .wav, .ogg, .flac, and .m4a audio files straight from your computer.'
+          ? `(${freeGb} GB free of ${totalGb} GB).`
+          : 'Play audio files straight from your device.'
         : playlist
           ? playlist.description
           : `${album!.year} • ${album!.artistName}`;
 
+    const isCurrentTrackInView = Boolean(
+      currentTrack && rawTracks.some((t) => t.id === currentTrack.id),
+    );
     const isThisContextPlaying =
       isPlaying &&
-      (contextPath === currentPath ||
-        (rawTracks.length > 0 && contextPath === currentPath && rawTracks.some((t) => t.id === currentTrack.id)));
+      (contextPath === currentPath || (contextPath === currentPath && isCurrentTrackInView));
 
     const handleHeroPlay = () => {
       if (rawTracks.length === 0) return;
       if (isThisContextPlaying) {
         togglePlayPause();
-      } else if (contextPath === currentPath && rawTracks.some((t) => t.id === currentTrack.id)) {
+      } else if (contextPath === currentPath && isCurrentTrackInView) {
         togglePlayPause();
       } else {
         playTrack(
@@ -299,14 +413,12 @@ export const MainView: React.FC = () => {
       }
     };
 
-    const mosaicColors =
-      playlist?.isCustom && rawTracks.length >= 4 ? rawTracks.slice(0, 4).map((t) => t.color) : undefined;
+    const playlistCover = playlist ? resolvePlaylistCover(playlist, getTrack) : null;
 
-    // Recommendations for custom playlists
-    const recommendedForCustom =
-      playlist?.isCustom
-        ? allTracks.filter((t) => !playlist.trackIds.includes(t.id)).slice(0, 6)
-        : [];
+    // Suggestions for custom playlists from the user's own tracks
+    const recommendedForCustom = playlist?.isCustom
+      ? allTracks.filter((t) => !playlist.trackIds.includes(t.id)).slice(0, 8)
+      : [];
 
     return (
       <main
@@ -348,15 +460,23 @@ export const MainView: React.FC = () => {
                   ? 'liked'
                   : isLocalView
                     ? 'local'
-                    : mosaicColors
-                      ? 'mosaic'
+                    : playlistCover
+                      ? playlistCover.variant
                       : 'default'
               }
-              mosaicColors={mosaicColors}
+              imageUrl={playlistCover ? playlistCover.imageUrl : album?.coverUrl}
+              mosaicTiles={playlistCover?.mosaicTiles}
               color={ambientColor}
               secondaryColor="#141414"
               seed={playlist?.patternSeed || album?.patternSeed || 11}
-              title={!isLikedView && !isLocalView ? viewTitle : undefined}
+              title={
+                !isLikedView &&
+                !isLocalView &&
+                !playlistCover?.imageUrl &&
+                playlistCover?.variant !== 'mosaic'
+                  ? viewTitle
+                  : undefined
+              }
               subtitle={album?.artistName || playlist?.owner}
               size={208}
               rounded="sm"
@@ -364,7 +484,7 @@ export const MainView: React.FC = () => {
             {playlist?.isCustom && (
               <div className="entity-hero__edit-overlay">
                 <EditPencilIcon size={24} />
-                <span>Edit details</span>
+                <span>Choose photo</span>
               </div>
             )}
           </div>
@@ -390,15 +510,11 @@ export const MainView: React.FC = () => {
                   {album.artistName}
                 </button>
               ) : (
-                <span className="entity-hero__creator">
-                  {playlist ? playlist.owner : 'You'}
-                </span>
-              )}
-              {playlist && !playlist.isCustom && (
-                <span>• {formatCompactNumber(playlist.followersCount)} saves</span>
+                <span className="entity-hero__creator">{playlist ? playlist.owner : 'You'}</span>
               )}
               <span>
-                • {rawTracks.length} {rawTracks.length === 1 ? 'song' : 'songs'}, about {totalMins} min
+                • {rawTracks.length} {rawTracks.length === 1 ? 'song' : 'songs'}
+                {rawTracks.length > 0 ? `, about ${totalMins} min` : ''}
               </span>
             </div>
           </div>
@@ -471,6 +587,15 @@ export const MainView: React.FC = () => {
                 <>
                   <button
                     type="button"
+                    className={`pill-action-btn ${playlist.pinned ? 'pill-action-btn--pinned' : ''}`}
+                    onClick={() => togglePinPlaylist(playlist.id)}
+                    title={playlist.pinned ? 'Unpin playlist from Your Library' : 'Pin playlist to Your Library'}
+                  >
+                    <PinIcon size={13} />
+                    <span>{playlist.pinned ? 'Pinned' : 'Pin'}</span>
+                  </button>
+                  <button
+                    type="button"
                     className="pill-action-btn"
                     onClick={() => setEditingPlaylistId(playlist.id)}
                   >
@@ -480,7 +605,7 @@ export const MainView: React.FC = () => {
                   <button
                     type="button"
                     className="pill-action-btn pill-action-btn--subtle"
-                    onClick={() => deleteCustomPlaylist(playlist.id)}
+                    onClick={() => setDeletingPlaylistId(playlist.id)}
                   >
                     Delete
                   </button>
@@ -492,7 +617,7 @@ export const MainView: React.FC = () => {
                   <input
                     ref={localDropInputRef}
                     type="file"
-                    accept="audio/*,.mp3,.wav,.ogg,.flac,.m4a"
+                    accept="audio/*,.mp3,.wav,.ogg,.flac,.m4a,.aac,.opus"
                     multiple
                     hidden
                     onChange={(e) => {
@@ -561,8 +686,8 @@ export const MainView: React.FC = () => {
                   ) : (
                     <>
                       Select any <code>.mp3</code>, <code>.wav</code>, <code>.ogg</code>,{' '}
-                      <code>.flac</code>, or <code>.m4a</code> files to play them through
-                      SpotiFree&apos;s Web Audio spectrum engine.
+                      <code>.flac</code>, or <code>.m4a</code> files to store and play them offline
+                      with zero ads.
                     </>
                   )}
                 </p>
@@ -571,7 +696,7 @@ export const MainView: React.FC = () => {
                   className="bright-accent-pill"
                   onClick={() => localDropInputRef.current?.click()}
                 >
-                  Select Audio Files
+                  {nasStatus?.enabled ? 'Upload Songs to Pi' : 'Select Audio Files'}
                 </button>
               </div>
             ) : (
@@ -589,42 +714,51 @@ export const MainView: React.FC = () => {
 
           {playlist?.isCustom && recommendedForCustom.length > 0 && (
             <section className="recommended-curation">
-              <h3>Recommended</h3>
-              <p className="muted-note">Based on what&apos;s in SpotiFree&apos;s catalog</p>
+              <h3>Add songs from your library</h3>
+              <p className="muted-note">Quickly add tracks from your uploaded music</p>
               <div className="recommended-list">
                 {recommendedForCustom.map((trk) => (
-                  <div key={trk.id} className="recommended-row" data-testid="recommended-track">
-                    <div
-                      className="recommended-row__left"
-                      onClick={() => playTrack(trk.id, [trk.id], playlist.title, currentPath)}
-                    >
-                      <CoverArt
-                        color={trk.color}
-                        secondaryColor={trk.secondaryColor}
-                        seed={trk.bpm}
-                        size={42}
-                        rounded="sm"
-                      />
-                      <div>
-                        <div className="recommended-row__title">{trk.title}</div>
-                        <div className="recommended-row__sub">
-                          {trk.artistName} • {trk.albumTitle}
+                  <SwipeToQueueRow
+                    key={trk.id}
+                    onQueue={() => addToQueue(trk.id)}
+                    onLongPress={() => setOptionsTrack(trk)}
+                  >
+                    <div className="recommended-row" data-testid="recommended-track">
+                      <div
+                        className="recommended-row__left"
+                        onClick={() => playTrack(trk.id, [trk.id], playlist.title, currentPath)}
+                      >
+                        <CoverArt
+                          variant={trk.isLocalFile ? 'local' : 'default'}
+                          imageUrl={trk.coverUrl}
+                          color={trk.color}
+                          secondaryColor={trk.secondaryColor}
+                          seed={trk.bpm}
+                          size={42}
+                          rounded="sm"
+                        />
+                        <div>
+                          <div className="recommended-row__title">{trk.title}</div>
+                          <div className="recommended-row__sub">
+                            {trk.artistName} • {trk.albumTitle}
+                          </div>
                         </div>
                       </div>
+                      <button
+                        type="button"
+                        className="follow-outline-btn"
+                        onClick={() => addTrackToPlaylist(playlist.id, trk.id)}
+                      >
+                        Add
+                      </button>
                     </div>
-                    <button
-                      type="button"
-                      className="follow-outline-btn"
-                      onClick={() => addTrackToPlaylist(playlist.id, trk.id)}
-                    >
-                      Add
-                    </button>
-                  </div>
+                  </SwipeToQueueRow>
                 ))}
               </div>
             </section>
           )}
         </div>
+        <TrackOptionsSheet track={optionsTrack} onClose={() => setOptionsTrack(null)} />
       </main>
     );
   }
@@ -637,21 +771,26 @@ export const MainView: React.FC = () => {
         <main className="main-view" ref={mainScrollRef}>
           <div className="main-content-pad">
             <h2>Artist not found</h2>
+            <button type="button" className="pill-action-btn" onClick={() => navigate('/')}>
+              Return Home
+            </button>
           </div>
         </main>
       );
     }
 
-    const artistTracks = allTracks
-      .filter((t) => t.artistId === artist.id || t.featuring === artist.name)
-      .sort((a, b) => b.plays - a.plays);
+    const artistTracks = allTracks.filter(
+      (t) => t.artistId === artist.id || t.featuring === artist.name,
+    );
     const artistAlbums = albums.filter((al) => al.artistId === artist.id);
     const appearsOnPlaylists = allPlaylists.filter((pl) =>
       pl.trackIds.some((tid) => artistTracks.some((at) => at.id === tid)),
     );
     const isFollowing = followedArtistIds.includes(artist.id);
     const isArtistPlaying =
-      isPlaying && contextPath === currentPath && artistTracks.some((t) => t.id === currentTrack.id);
+      isPlaying &&
+      contextPath === currentPath &&
+      Boolean(currentTrack && artistTracks.some((t) => t.id === currentTrack.id));
 
     return (
       <main
@@ -669,24 +808,22 @@ export const MainView: React.FC = () => {
           <div className="artist-hero__avatar">
             <CoverArt
               variant="artist"
+              imageUrl={artist.coverUrl}
               color={artist.color}
               secondaryColor={artist.secondaryColor}
-              seed={artist.monthlyListeners % 97}
+              seed={artistTracks.length + 17}
               rounded="full"
               size={148}
             />
           </div>
           <div className="artist-hero__meta">
-            {artist.verified && (
-              <div className="verified-row">
-                <VerifiedBadgeIcon size={22} />
-                <span>Verified Artist</span>
-              </div>
-            )}
+            <span className="entity-hero__type">Artist</span>
             <h1 className="artist-hero__name">{artist.name}</h1>
             <p className="artist-hero__listeners">
-              {formatCompactNumber(artist.monthlyListeners)} monthly listeners • Top city:{' '}
-              {artist.topCity}
+              {artistTracks.length} {artistTracks.length === 1 ? 'song' : 'songs'} in your library
+              {artistAlbums.length > 0
+                ? ` • ${artistAlbums.length} ${artistAlbums.length === 1 ? 'album' : 'albums'}`
+                : ''}
             </p>
           </div>
         </div>
@@ -702,6 +839,7 @@ export const MainView: React.FC = () => {
               <button
                 type="button"
                 className="hero-play-btn"
+                disabled={artistTracks.length === 0}
                 onClick={() => {
                   if (artistTracks.length === 0) return;
                   if (isArtistPlaying) {
@@ -734,128 +872,77 @@ export const MainView: React.FC = () => {
 
           <div className="main-content-pad">
             <section className="content-shelf">
-              <h2 className="shelf-title">Popular</h2>
+              <h2 className="shelf-title">Songs</h2>
               <TrackTable
                 tracks={artistTracks}
                 contextLabel={artist.name}
                 contextPath={currentPath}
                 showAlbumColumn
-                showPlayCount
                 showDateAdded={false}
               />
             </section>
 
-            <section className="content-shelf">
-              <h2 className="shelf-title">Discography</h2>
-              <div className="media-card-grid">
-                {artistAlbums.map((al) => (
-                  <MediaCard
-                    key={al.id}
-                    title={al.title}
-                    subtitle={`${al.year} • ${al.type}`}
-                    color={al.color}
-                    secondaryColor={al.secondaryColor}
-                    seed={al.patternSeed}
-                    onOpen={() => navigate(`/album/${al.id}`)}
-                    onPlay={() =>
-                      playTrack(al.trackIds[0], al.trackIds, al.title, `/album/${al.id}`)
-                    }
-                  />
-                ))}
-              </div>
-            </section>
-
-            {appearsOnPlaylists.length > 0 && (
+            {artistAlbums.length > 0 && (
               <section className="content-shelf">
-                <h2 className="shelf-title">Featuring {artist.name}</h2>
+                <h2 className="shelf-title">Albums</h2>
                 <div className="media-card-grid">
-                  {appearsOnPlaylists.slice(0, 5).map((pl) => (
+                  {artistAlbums.map((al) => (
                     <MediaCard
-                      key={pl.id}
-                      title={pl.title}
-                      subtitle={pl.description}
-                      color={pl.color}
-                      secondaryColor={pl.secondaryColor}
-                      seed={pl.patternSeed}
-                      onOpen={() => navigate(`/playlist/${pl.id}`)}
-                      onPlay={() => {
-                        if (pl.trackIds.length > 0) {
-                          playTrack(pl.trackIds[0], pl.trackIds, pl.title, `/playlist/${pl.id}`);
-                        }
-                      }}
+                      key={al.id}
+                      title={al.title}
+                      subtitle={`${al.year} • ${al.type}`}
+                      color={al.color}
+                      secondaryColor={al.secondaryColor}
+                      imageUrl={al.coverUrl}
+                      seed={al.patternSeed}
+                      onOpen={() => navigate(`/album/${al.id}`)}
+                      onPlay={() =>
+                        playTrack(al.trackIds[0], al.trackIds, al.title, `/album/${al.id}`)
+                      }
                     />
                   ))}
                 </div>
               </section>
             )}
 
-            <section className="content-shelf">
-              <h2 className="shelf-title">About</h2>
-              <div
-                className="artist-about-banner"
-                style={{
-                  background: `linear-gradient(135deg, ${artist.color}88, ${artist.secondaryColor})`,
-                }}
-              >
-                <div className="artist-about-banner__stats">
-                  <strong>{formatCompactNumber(artist.monthlyListeners)}</strong> monthly listeners •{' '}
-                  <strong>{formatCompactNumber(artist.followers)}</strong> followers
+            {appearsOnPlaylists.length > 0 && (
+              <section className="content-shelf">
+                <h2 className="shelf-title">In Your Playlists</h2>
+                <div className="media-card-grid">
+                  {appearsOnPlaylists.slice(0, 6).map((pl) => {
+                    const cov = resolvePlaylistCover(pl, getTrack);
+                    return (
+                      <MediaCard
+                        key={pl.id}
+                        title={pl.title}
+                        subtitle={pl.description || `Playlist • ${pl.trackIds.length} songs`}
+                        color={pl.color}
+                        secondaryColor={pl.secondaryColor}
+                        imageUrl={cov.imageUrl}
+                        mosaicTiles={cov.mosaicTiles}
+                        seed={pl.patternSeed}
+                        onOpen={() => navigate(`/playlist/${pl.id}`)}
+                        onPlay={() => {
+                          if (pl.trackIds.length > 0) {
+                            playTrack(pl.trackIds[0], pl.trackIds, pl.title, `/playlist/${pl.id}`);
+                          }
+                        }}
+                      />
+                    );
+                  })}
                 </div>
-                <p>{artist.bio}</p>
-                <div className="genre-tag-row">
-                  {artist.genres.map((g) => (
-                    <span key={g} className="spec-pill">
-                      {g}
-                    </span>
-                  ))}
-                </div>
-              </div>
-            </section>
+              </section>
+            )}
           </div>
         </div>
       </main>
     );
   }
 
-  // --- 4. GENRE HUB (/genre/:id) ---
-  if (currentPath.startsWith('/genre/')) {
-    const catId = currentPath.slice('/genre/'.length);
-    const category = BROWSE_CATEGORIES.find((c) => c.id === catId) || BROWSE_CATEGORIES[0];
-    const matchingTracks =
-      category.genreMatch === 'All'
-        ? [...allTracks].sort((a, b) => b.plays - a.plays)
-        : allTracks.filter(
-            (t) =>
-              t.genre.toLowerCase() === category.genreMatch.toLowerCase() ||
-              (category.genreMatch === 'R&B' && (t.genre === 'R&B' || t.genre === 'Soul')),
-          );
-
-    return (
-      <main className="main-view" ref={mainScrollRef}>
-        <div
-          className="genre-hero"
-          style={{ background: `linear-gradient(180deg, ${category.color} 0%, #121212 100%)` }}
-        >
-          <span className="entity-hero__type">Genre & Mood Hub</span>
-          <h1 className="entity-hero__title">{category.title}</h1>
-          <p className="entity-hero__desc">{category.subtitle}</p>
-        </div>
-
-        <div className="main-content-pad">
-          <TrackTable
-            tracks={matchingTracks}
-            contextLabel={category.title}
-            contextPath={currentPath}
-          />
-        </div>
-      </main>
-    );
-  }
-
-  // --- 5. PROFILE PAGE (/profile) ---
+  // --- 4. PROFILE PAGE (/profile) ---
   if (currentPath === '/profile') {
-    const topTracks = [...allTracks].slice(0, 6);
-    const topArtists = artists.slice(0, 5);
+    const topTracks = allTracks.slice(0, 8);
+    const topArtists = artists.slice(0, 6);
     const userPlaylists = allPlaylists.filter((p) => p.isCustom || savedPlaylistIds.includes(p.id));
 
     return (
@@ -869,65 +956,84 @@ export const MainView: React.FC = () => {
             <span className="entity-hero__type">Profile</span>
             <h1 className="artist-hero__name">You</h1>
             <p className="artist-hero__listeners">
-              {userPlaylists.length} Public Playlists • {likedTrackIds.length} Liked Songs •{' '}
-              {followedArtistIds.length} Following
+              {userPlaylists.length} {userPlaylists.length === 1 ? 'Playlist' : 'Playlists'} •{' '}
+              {likedTrackIds.length} Liked Songs • {allTracks.length}{' '}
+              {allTracks.length === 1 ? 'Song' : 'Songs'}
             </p>
           </div>
         </div>
 
         <div className="main-content-pad">
-          <section className="content-shelf">
-            <h2 className="shelf-title">Top artists this month</h2>
-            <p className="shelf-sub">Only visible to you</p>
-            <div className="media-card-grid">
-              {topArtists.map((ar, idx) => {
-                const arTracks = allTracks.filter((t) => t.artistId === ar.id);
-                return (
-                  <MediaCard
-                    key={ar.id}
-                    title={ar.name}
-                    subtitle="Artist"
-                    color={ar.color}
-                    secondaryColor={ar.secondaryColor}
-                    seed={500 + idx}
-                    isArtist
-                    onOpen={() => navigate(`/artist/${ar.id}`)}
-                    onPlay={() => {
-                      if (arTracks[0]) {
-                        playTrack(
-                          arTracks[0].id,
-                          arTracks.map((t) => t.id),
-                          ar.name,
-                          `/artist/${ar.id}`,
-                        );
-                      }
-                    }}
-                  />
-                );
-              })}
+          {allTracks.length === 0 ? (
+            <div className="local-files-dropzone">
+              <FolderIcon size={36} className="text-accent" />
+              <h3>No music in your library yet</h3>
+              <p>Upload audio files to your Pi NAS or import tracks from your device to see your stats here.</p>
+              <button
+                type="button"
+                className="bright-accent-pill"
+                onClick={() => navigate('/collection/local-files')}
+              >
+                Go to {nasStatus?.enabled ? 'Pi NAS Music' : 'Local Files'}
+              </button>
             </div>
-          </section>
+          ) : (
+            <>
+              {topArtists.length > 0 && (
+                <section className="content-shelf">
+                  <h2 className="shelf-title">Artists in your library</h2>
+                  <div className="media-card-grid">
+                    {topArtists.map((ar, idx) => {
+                      const arTracks = allTracks.filter((t) => t.artistId === ar.id);
+                      return (
+                        <MediaCard
+                          key={ar.id}
+                          title={ar.name}
+                          subtitle={`${arTracks.length} ${arTracks.length === 1 ? 'song' : 'songs'}`}
+                          color={ar.color}
+                          secondaryColor={ar.secondaryColor}
+                          imageUrl={ar.coverUrl}
+                          seed={500 + idx}
+                          isArtist
+                          onOpen={() => navigate(`/artist/${ar.id}`)}
+                          onPlay={() => {
+                            if (arTracks[0]) {
+                              playTrack(
+                                arTracks[0].id,
+                                arTracks.map((t) => t.id),
+                                ar.name,
+                                `/artist/${ar.id}`,
+                              );
+                            }
+                          }}
+                        />
+                      );
+                    })}
+                  </div>
+                </section>
+              )}
 
-          <section className="content-shelf">
-            <h2 className="shelf-title">Top tracks this month</h2>
-            <p className="shelf-sub">Only visible to you</p>
-            <TrackTable
-              tracks={topTracks}
-              contextLabel="Your Top Tracks"
-              contextPath="/profile"
-              showDateAdded={false}
-            />
-          </section>
+              <section className="content-shelf">
+                <h2 className="shelf-title">Your songs</h2>
+                <TrackTable
+                  tracks={topTracks}
+                  contextLabel="Your Songs"
+                  contextPath="/profile"
+                  showDateAdded={false}
+                />
+              </section>
+            </>
+          )}
         </div>
       </main>
     );
   }
 
-  // --- 5b. MOBILE YOUR LIBRARY PAGE (/library) ---
+  // --- 5. MOBILE YOUR LIBRARY PAGE (/library) ---
   if (currentPath === '/library') {
-    const visiblePlaylists = allPlaylists.filter(
-      (pl) => pl.isCustom || savedPlaylistIds.includes(pl.id),
-    );
+    const visiblePlaylists = allPlaylists
+      .filter((pl) => pl.isCustom || savedPlaylistIds.includes(pl.id))
+      .sort((a, b) => Number(Boolean(b.pinned)) - Number(Boolean(a.pinned)));
     const visibleAlbums = albums.filter((al) => savedAlbumIds.includes(al.id));
     const visibleArtists = artists.filter((ar) => followedArtistIds.includes(ar.id));
 
@@ -958,7 +1064,9 @@ export const MainView: React.FC = () => {
               <CoverArt variant="liked" color="#450af5" secondaryColor="#8e8ee5" size={56} rounded="sm" />
               <div className="mobile-lib-row__meta">
                 <strong>Liked Songs</strong>
-                <span>Playlist • {likedTrackIds.length} songs</span>
+                <span>
+                  Playlist • {likedTrackIds.length} {likedTrackIds.length === 1 ? 'song' : 'songs'}
+                </span>
               </div>
             </div>
 
@@ -970,32 +1078,62 @@ export const MainView: React.FC = () => {
             >
               <CoverArt variant="local" color="#006450" secondaryColor="#1db954" size={56} rounded="sm" />
               <div className="mobile-lib-row__meta">
-                <strong>Local Files (Saved Offline)</strong>
-                <span>Device Storage • {localTracks.length} tracks</span>
+                <strong>{nasStatus?.enabled ? 'Pi NAS Music' : 'Local Files'}</strong>
+                <span>
+                  {nasStatus?.enabled ? 'Raspberry Pi SD Card' : 'Device Storage'} •{' '}
+                  {localTracks.length} {localTracks.length === 1 ? 'track' : 'tracks'}
+                </span>
               </div>
             </div>
 
-            {visiblePlaylists.map((pl) => (
-              <div
-                key={pl.id}
-                className="mobile-lib-row"
-                onClick={() => navigate(`/playlist/${pl.id}`)}
-                role="button"
-                tabIndex={0}
-              >
-                <CoverArt
-                  color={pl.color}
-                  secondaryColor={pl.secondaryColor}
-                  seed={pl.patternSeed}
-                  size={56}
-                  rounded="sm"
-                />
-                <div className="mobile-lib-row__meta">
-                  <strong>{pl.title}</strong>
-                  <span>Playlist • {pl.owner}</span>
+            {visiblePlaylists.map((pl) => {
+              const cov = resolvePlaylistCover(pl, getTrack);
+              return (
+                <div
+                  key={pl.id}
+                  className="mobile-lib-row"
+                  onClick={() => navigate(`/playlist/${pl.id}`)}
+                  role="button"
+                  tabIndex={0}
+                >
+                  <CoverArt
+                    variant={cov.variant}
+                    imageUrl={cov.imageUrl}
+                    mosaicTiles={cov.mosaicTiles}
+                    color={pl.color}
+                    secondaryColor={pl.secondaryColor}
+                    seed={pl.patternSeed}
+                    size={56}
+                    rounded="sm"
+                  />
+                  <div className="mobile-lib-row__meta">
+                    <strong>{pl.title}</strong>
+                    <span className="mobile-lib-row__sub-inline">
+                      {pl.pinned && (
+                        <span className="pin-badge" title="Pinned">
+                          <PinIcon size={11} />
+                        </span>
+                      )}
+                      Playlist • {pl.trackIds.length} {pl.trackIds.length === 1 ? 'song' : 'songs'}
+                    </span>
+                  </div>
+                  {pl.isCustom && (
+                    <button
+                      type="button"
+                      className={`mobile-lib-pin-btn ${pl.pinned ? 'is-pinned' : ''}`}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        togglePinPlaylist(pl.id);
+                      }}
+                      aria-label={pl.pinned ? `Unpin ${pl.title}` : `Pin ${pl.title}`}
+                      title={pl.pinned ? 'Unpin playlist' : 'Pin playlist'}
+                    >
+                      <PinIcon size={14} />
+                    </button>
+                  )}
                 </div>
-              </div>
-            ))}
+              );
+            })}
 
             {visibleAlbums.map((al) => (
               <div
@@ -1006,6 +1144,7 @@ export const MainView: React.FC = () => {
                 tabIndex={0}
               >
                 <CoverArt
+                  imageUrl={al.coverUrl}
                   color={al.color}
                   secondaryColor={al.secondaryColor}
                   seed={al.patternSeed}
@@ -1014,7 +1153,9 @@ export const MainView: React.FC = () => {
                 />
                 <div className="mobile-lib-row__meta">
                   <strong>{al.title}</strong>
-                  <span>{al.type} • {al.artistName}</span>
+                  <span>
+                    {al.type} • {al.artistName}
+                  </span>
                 </div>
               </div>
             ))}
@@ -1029,6 +1170,7 @@ export const MainView: React.FC = () => {
               >
                 <CoverArt
                   variant="artist"
+                  imageUrl={ar.coverUrl}
                   color={ar.color}
                   secondaryColor={ar.secondaryColor}
                   seed={450 + idx}
@@ -1047,7 +1189,7 @@ export const MainView: React.FC = () => {
     );
   }
 
-  // --- 6. SEARCH & BROWSE V2 (/search & /search/:query) ---
+  // --- 6. SEARCH (/search & /search/:query) ---
   if (currentPath.startsWith('/search')) {
     const activeQuery = searchQuery.trim();
     const results = searchCatalog(activeQuery, allTracks, artists, albums, allPlaylists);
@@ -1102,41 +1244,82 @@ export const MainView: React.FC = () => {
                 </section>
               )}
 
-              <section className="content-shelf" data-testid="all-genres">
-                <h2 className="shelf-title">Browse all</h2>
-                <div className="browse-grid">
-                  {BROWSE_CATEGORIES.map((cat, idx) => {
-                    const trk = getTrack(cat.featuredTrackId);
-                    return (
-                      <div
-                        key={cat.id}
-                        className="browse-card"
-                        style={{ backgroundColor: cat.color }}
-                        onClick={() => navigate(`/genre/${cat.id}`)}
-                        role="button"
-                        tabIndex={0}
-                        onKeyDown={(e) => {
-                          if (e.key === 'Enter') navigate(`/genre/${cat.id}`);
-                        }}
-                      >
-                        <div className="browse-card__text">
-                          <h3>{cat.title}</h3>
-                          <span>{cat.subtitle}</span>
-                        </div>
-                        <div className="browse-card__art">
-                          <CoverArt
-                            color={trk?.color || '#181818'}
-                            secondaryColor="#090909"
-                            seed={70 + idx * 9}
-                            size={86}
-                            rounded="sm"
-                          />
-                        </div>
-                      </div>
-                    );
-                  })}
+              {allTracks.length === 0 ? (
+                <div className="local-files-dropzone">
+                  <SearchIcon size={32} className="text-accent" />
+                  <h3>Search your music library</h3>
+                  <p>
+                    Upload songs to your Raspberry Pi NAS or import audio files to search them by
+                    title, artist, album, or playlist.
+                  </p>
+                  <button
+                    type="button"
+                    className="bright-accent-pill"
+                    onClick={() => navigate('/collection/local-files')}
+                  >
+                    Open {nasStatus?.enabled ? 'Pi NAS Music' : 'Local Files'}
+                  </button>
                 </div>
-              </section>
+              ) : (
+                <>
+                  {albums.length > 0 && (
+                    <section className="content-shelf">
+                      <h2 className="shelf-title">Browse your albums</h2>
+                      <div className="media-card-grid">
+                        {albums.slice(0, 12).map((al) => (
+                          <MediaCard
+                            key={al.id}
+                            title={al.title}
+                            subtitle={`${al.artistName} • ${al.trackIds.length} ${al.trackIds.length === 1 ? 'song' : 'songs'}`}
+                            color={al.color}
+                            secondaryColor={al.secondaryColor}
+                            imageUrl={al.coverUrl}
+                            seed={al.patternSeed}
+                            onOpen={() => navigate(`/album/${al.id}`)}
+                            onPlay={() =>
+                              playTrack(al.trackIds[0], al.trackIds, al.title, `/album/${al.id}`)
+                            }
+                          />
+                        ))}
+                      </div>
+                    </section>
+                  )}
+
+                  {artists.length > 0 && (
+                    <section className="content-shelf">
+                      <h2 className="shelf-title">Browse your artists</h2>
+                      <div className="media-card-grid">
+                        {artists.slice(0, 12).map((ar, idx) => {
+                          const arTracks = allTracks.filter((t) => t.artistId === ar.id);
+                          return (
+                            <MediaCard
+                              key={ar.id}
+                              title={ar.name}
+                              subtitle={`${arTracks.length} ${arTracks.length === 1 ? 'song' : 'songs'}`}
+                              color={ar.color}
+                              secondaryColor={ar.secondaryColor}
+                              imageUrl={ar.coverUrl}
+                              seed={300 + idx}
+                              isArtist
+                              onOpen={() => navigate(`/artist/${ar.id}`)}
+                              onPlay={() => {
+                                if (arTracks[0]) {
+                                  playTrack(
+                                    arTracks[0].id,
+                                    arTracks.map((t) => t.id),
+                                    ar.name,
+                                    `/artist/${ar.id}`,
+                                  );
+                                }
+                              }}
+                            />
+                          );
+                        })}
+                      </div>
+                    </section>
+                  )}
+                </>
+              )}
             </>
           ) : (
             <div className="search-results-page" data-testid="search-modal-results">
@@ -1164,7 +1347,7 @@ export const MainView: React.FC = () => {
               {!hasAnyResult ? (
                 <div className="no-results-box" data-testid="no-search-results-view">
                   <h3>No results found for &ldquo;{activeQuery}&rdquo;</h3>
-                  <p>Please make sure your words are spelled correctly, or try different keywords.</p>
+                  <p>Try a different title, artist, album, or playlist name from your library.</p>
                 </div>
               ) : (
                 <>
@@ -1172,46 +1355,7 @@ export const MainView: React.FC = () => {
                     <div className="search-top-split">
                       <div className="search-top-left">
                         <h2 className="shelf-title">Top result</h2>
-                        {topArtist ? (
-                          <div
-                            className="top-result-card"
-                            data-testid="top-result-card"
-                            onClick={() => {
-                              recordRecentSearch(activeQuery);
-                              navigate(`/artist/${topArtist.id}`);
-                            }}
-                          >
-                            <CoverArt
-                              variant="artist"
-                              color={topArtist.color}
-                              secondaryColor={topArtist.secondaryColor}
-                              seed={41}
-                              size={92}
-                              rounded="full"
-                            />
-                            <h3 className="top-result-card__title">{topArtist.name}</h3>
-                            <span className="top-result-card__badge">Artist</span>
-                            <button
-                              type="button"
-                              className="card-floating-play"
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                const arTracks = allTracks.filter((t) => t.artistId === topArtist.id);
-                                if (arTracks[0]) {
-                                  playTrack(
-                                    arTracks[0].id,
-                                    arTracks.map((t) => t.id),
-                                    topArtist.name,
-                                    `/artist/${topArtist.id}`,
-                                  );
-                                }
-                              }}
-                              aria-label={`Play ${topArtist.name}`}
-                            >
-                              <PlayIcon size={20} />
-                            </button>
-                          </div>
-                        ) : topTrack ? (
+                        {topTrack ? (
                           <div
                             className="top-result-card"
                             data-testid="top-result-card"
@@ -1226,6 +1370,8 @@ export const MainView: React.FC = () => {
                             }}
                           >
                             <CoverArt
+                              variant={topTrack.isLocalFile ? 'local' : 'default'}
+                              imageUrl={topTrack.coverUrl}
                               color={topTrack.color}
                               secondaryColor={topTrack.secondaryColor}
                               seed={topTrack.bpm}
@@ -1254,6 +1400,46 @@ export const MainView: React.FC = () => {
                               <PlayIcon size={20} />
                             </button>
                           </div>
+                        ) : topArtist ? (
+                          <div
+                            className="top-result-card"
+                            data-testid="top-result-card"
+                            onClick={() => {
+                              recordRecentSearch(activeQuery);
+                              navigate(`/artist/${topArtist.id}`);
+                            }}
+                          >
+                            <CoverArt
+                              variant="artist"
+                              imageUrl={topArtist.coverUrl}
+                              color={topArtist.color}
+                              secondaryColor={topArtist.secondaryColor}
+                              seed={41}
+                              size={92}
+                              rounded="full"
+                            />
+                            <h3 className="top-result-card__title">{topArtist.name}</h3>
+                            <span className="top-result-card__badge">Artist</span>
+                            <button
+                              type="button"
+                              className="card-floating-play"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                const arTracks = allTracks.filter((t) => t.artistId === topArtist.id);
+                                if (arTracks[0]) {
+                                  playTrack(
+                                    arTracks[0].id,
+                                    arTracks.map((t) => t.id),
+                                    topArtist.name,
+                                    `/artist/${topArtist.id}`,
+                                  );
+                                }
+                              }}
+                              aria-label={`Play ${topArtist.name}`}
+                            >
+                              <PlayIcon size={20} />
+                            </button>
+                          </div>
                         ) : null}
                       </div>
 
@@ -1263,46 +1449,53 @@ export const MainView: React.FC = () => {
                           <div className="compact-songs-box">
                             {results.tracks.slice(0, 4).map((trk) => {
                               const liked = isTrackLiked(trk.id);
-                              const active = currentTrack.id === trk.id;
+                              const active = currentTrack?.id === trk.id;
                               return (
-                                <div
+                                <SwipeToQueueRow
                                   key={trk.id}
-                                  className={`compact-song-row ${active ? 'is-current' : ''}`}
-                                  onClick={() => {
-                                    recordRecentSearch(activeQuery);
-                                    playTrack(
-                                      trk.id,
-                                      results.tracks.map((t) => t.id),
-                                      `Search: "${activeQuery}"`,
-                                      currentPath,
-                                    );
-                                  }}
+                                  onQueue={() => addToQueue(trk.id)}
+                                  onLongPress={() => setOptionsTrack(trk)}
                                 >
-                                  <CoverArt
-                                    color={trk.color}
-                                    secondaryColor={trk.secondaryColor}
-                                    seed={trk.bpm}
-                                    size={40}
-                                    rounded="sm"
-                                  />
-                                  <div className="compact-song-row__meta">
-                                    <span className={active ? 'text-accent' : ''}>{trk.title}</span>
-                                    <small>{trk.artistName}</small>
-                                  </div>
-                                  <button
-                                    type="button"
-                                    className={`row-like-btn ${liked ? 'is-liked' : ''}`}
-                                    onClick={(e) => {
-                                      e.stopPropagation();
-                                      toggleLikeTrack(trk.id);
+                                  <div
+                                    className={`compact-song-row ${active ? 'is-current' : ''}`}
+                                    onClick={() => {
+                                      recordRecentSearch(activeQuery);
+                                      playTrack(
+                                        trk.id,
+                                        results.tracks.map((t) => t.id),
+                                        `Search: "${activeQuery}"`,
+                                        currentPath,
+                                      );
                                     }}
                                   >
-                                    <LikedCheckIcon size={15} checked={liked} />
-                                  </button>
-                                  <span className="compact-song-row__dur">
-                                    {formatDuration(trk.durationSec)}
-                                  </span>
-                                </div>
+                                    <CoverArt
+                                      variant={trk.isLocalFile ? 'local' : 'default'}
+                                      imageUrl={trk.coverUrl}
+                                      color={trk.color}
+                                      secondaryColor={trk.secondaryColor}
+                                      seed={trk.bpm}
+                                      size={40}
+                                      rounded="sm"
+                                    />
+                                    <div className="compact-song-row__meta">
+                                      <span className={active ? 'text-accent' : ''}>{trk.title}</span>
+                                      <small>{trk.artistName}</small>
+                                    </div>
+                                    <button
+                                      type="button"
+                                      className={`row-like-btn ${liked ? 'is-liked' : ''}`}
+                                      onClick={(e) => {
+                                        e.stopPropagation();
+                                        toggleLikeTrack(trk.id);
+                                      }}
+                                    >
+                                      <LikedCheckIcon size={15} checked={liked} />
+                                    </button>
+                                    <span className="compact-song-row__dur">
+                                      {formatDuration(trk.durationSec)}
+                                    </span>
+                                  </div>
+                                </SwipeToQueueRow>
                               );
                             })}
                           </div>
@@ -1335,6 +1528,7 @@ export const MainView: React.FC = () => {
                                 subtitle="Artist"
                                 color={ar.color}
                                 secondaryColor={ar.secondaryColor}
+                                imageUrl={ar.coverUrl}
                                 seed={300 + idx}
                                 isArtist
                                 onOpen={() => navigate(`/artist/${ar.id}`)}
@@ -1367,6 +1561,7 @@ export const MainView: React.FC = () => {
                               subtitle={`${al.year} • ${al.artistName}`}
                               color={al.color}
                               secondaryColor={al.secondaryColor}
+                              imageUrl={al.coverUrl}
                               seed={al.patternSeed}
                               onOpen={() => navigate(`/album/${al.id}`)}
                               onPlay={() =>
@@ -1383,27 +1578,32 @@ export const MainView: React.FC = () => {
                       <section className="content-shelf">
                         <h2 className="shelf-title">Playlists</h2>
                         <div className="media-card-grid">
-                          {results.playlists.map((pl) => (
-                            <MediaCard
-                              key={pl.id}
-                              title={pl.title}
-                              subtitle={`By ${pl.owner}`}
-                              color={pl.color}
-                              secondaryColor={pl.secondaryColor}
-                              seed={pl.patternSeed}
-                              onOpen={() => navigate(`/playlist/${pl.id}`)}
-                              onPlay={() => {
-                                if (pl.trackIds[0]) {
-                                  playTrack(
-                                    pl.trackIds[0],
-                                    pl.trackIds,
-                                    pl.title,
-                                    `/playlist/${pl.id}`,
-                                  );
-                                }
-                              }}
-                            />
-                          ))}
+                          {results.playlists.map((pl) => {
+                            const cov = resolvePlaylistCover(pl, getTrack);
+                            return (
+                              <MediaCard
+                                key={pl.id}
+                                title={pl.title}
+                                subtitle={`By ${pl.owner}`}
+                                color={pl.color}
+                                secondaryColor={pl.secondaryColor}
+                                imageUrl={cov.imageUrl}
+                                mosaicTiles={cov.mosaicTiles}
+                                seed={pl.patternSeed}
+                                onOpen={() => navigate(`/playlist/${pl.id}`)}
+                                onPlay={() => {
+                                  if (pl.trackIds[0]) {
+                                    playTrack(
+                                      pl.trackIds[0],
+                                      pl.trackIds,
+                                      pl.title,
+                                      `/playlist/${pl.id}`,
+                                    );
+                                  }
+                                }}
+                              />
+                            );
+                          })}
                         </div>
                       </section>
                     )}
@@ -1412,12 +1612,24 @@ export const MainView: React.FC = () => {
             </div>
           )}
         </div>
+        <TrackOptionsSheet track={optionsTrack} onClose={() => setOptionsTrack(null)} />
       </main>
     );
   }
 
-  // --- 7. DEFAULT: HOME V2 (/) ---
-  const quickShortcuts = [
+  // --- 7. DEFAULT: HOME (/) ---
+  const quickShortcuts: {
+    id: string;
+    title: string;
+    path: string;
+    variant: 'liked' | 'local' | 'default' | 'mosaic';
+    color: string;
+    secondaryColor: string;
+    imageUrl?: string;
+    mosaicTiles?: MosaicTile[];
+    seed: number;
+    trackIds: string[];
+  }[] = [
     {
       id: 'sc-liked',
       title: 'Liked Songs',
@@ -1428,23 +1640,39 @@ export const MainView: React.FC = () => {
       seed: 1,
       trackIds: likedTrackIds,
     },
-    ...allPlaylists.slice(0, 5).map((pl) => ({
-      id: pl.id,
-      title: pl.title,
-      path: `/playlist/${pl.id}`,
-      variant: 'default' as const,
-      color: pl.color,
-      secondaryColor: pl.secondaryColor,
-      seed: pl.patternSeed,
-      trackIds: pl.trackIds,
-    })),
-    ...albums.slice(0, 2).map((al) => ({
+    {
+      id: 'sc-local',
+      title: nasStatus?.enabled ? 'Pi NAS Music' : 'Local Files',
+      path: '/collection/local-files',
+      variant: 'local' as const,
+      color: '#006450',
+      secondaryColor: '#1db954',
+      seed: 2,
+      trackIds: localTracks.map((t) => t.id),
+    },
+    ...allPlaylists.slice(0, 4).map((pl) => {
+      const cov = resolvePlaylistCover(pl, getTrack);
+      return {
+        id: pl.id,
+        title: pl.title,
+        path: `/playlist/${pl.id}`,
+        variant: cov.variant,
+        color: pl.color,
+        secondaryColor: pl.secondaryColor,
+        imageUrl: cov.imageUrl,
+        mosaicTiles: cov.mosaicTiles,
+        seed: pl.patternSeed,
+        trackIds: pl.trackIds,
+      };
+    }),
+    ...albums.slice(0, 4).map((al) => ({
       id: al.id,
       title: al.title,
       path: `/album/${al.id}`,
       variant: 'default' as const,
       color: al.color,
       secondaryColor: al.secondaryColor,
+      imageUrl: al.coverUrl,
       seed: al.patternSeed,
       trackIds: al.trackIds,
     })),
@@ -1456,6 +1684,20 @@ export const MainView: React.FC = () => {
 
   return (
     <main className="main-view" data-testid="home-page" ref={mainScrollRef}>
+      <input
+        ref={homeUploadInputRef}
+        type="file"
+        accept="audio/*,.mp3,.wav,.ogg,.flac,.m4a,.aac,.opus"
+        multiple
+        hidden
+        onChange={(e) => {
+          if (e.target.files && e.target.files.length > 0) {
+            void importLocalFiles(e.target.files);
+            e.target.value = '';
+          }
+        }}
+      />
+
       <div
         className="home-ambient-gradient"
         style={{
@@ -1467,7 +1709,7 @@ export const MainView: React.FC = () => {
             [
               ['all', 'All'],
               ['music', 'Music'],
-              ['originals', 'Web Audio Synth'],
+              ['playlists', 'Playlists'],
             ] as [HomeFeedChip, string][]
           ).map(([id, label]) => (
             <button
@@ -1484,7 +1726,7 @@ export const MainView: React.FC = () => {
         <div className="main-content-pad">
           <h1 className="home-greeting">{getGreeting()}</h1>
 
-          {/* 2x4 Quick-Access Shortcut Grid */}
+          {/* Quick-Access Shortcut Grid */}
           <div className="shortcuts-grid">
             {quickShortcuts.map((item) => {
               const activeShortcut = isPlaying && contextPath === item.path;
@@ -1504,6 +1746,8 @@ export const MainView: React.FC = () => {
                 >
                   <CoverArt
                     variant={item.variant}
+                    imageUrl={item.imageUrl}
+                    mosaicTiles={item.mosaicTiles}
                     color={item.color}
                     secondaryColor={item.secondaryColor}
                     seed={item.seed}
@@ -1533,175 +1777,275 @@ export const MainView: React.FC = () => {
             })}
           </div>
 
-          {/* Shelf 1: Made For You */}
-          {(homeChip === 'all' || homeChip === 'music') && (
+          {/* Empty Library Welcome Dropzone */}
+          {allTracks.length === 0 ? (
             <section className="content-shelf">
-              <div className="shelf-header">
-                <h2 className="shelf-title">Made For You</h2>
-                <button
-                  type="button"
-                  className="text-link-btn"
-                  onClick={() => navigate('/search')}
-                >
-                  Browse genres
-                </button>
-              </div>
-              <div className="media-card-grid">
-                {allPlaylists.slice(0, 6).map((pl) => (
-                  <MediaCard
-                    key={pl.id}
-                    title={pl.title}
-                    subtitle={pl.description}
-                    color={pl.color}
-                    secondaryColor={pl.secondaryColor}
-                    seed={pl.patternSeed}
-                    isActive={isPlaying && contextPath === `/playlist/${pl.id}`}
-                    onOpen={() => navigate(`/playlist/${pl.id}`)}
-                    onPlay={() => {
-                      if (isPlaying && contextPath === `/playlist/${pl.id}`) {
-                        togglePlayPause();
-                      } else if (pl.trackIds[0]) {
-                        playTrack(pl.trackIds[0], pl.trackIds, pl.title, `/playlist/${pl.id}`);
-                      }
-                    }}
-                  />
-                ))}
+              <div className="local-files-dropzone">
+                <FolderIcon size={40} className="text-accent" />
+                <h3>Your SpotiFree library is empty</h3>
+                <p>
+                  {nasStatus?.enabled
+                    ? `Upload .mp3, .flac, .wav, .ogg, or .m4a files to your Raspberry Pi (${nasStatus.hostname}) to stream ad-free across all your devices.`
+                    : 'Import .mp3, .flac, .wav, .ogg, or .m4a audio files from your device to start listening ad-free.'}
+                </p>
+                <div style={{ display: 'flex', gap: 12, flexWrap: 'wrap', justifyContent: 'center' }}>
+                  <button
+                    type="button"
+                    className="bright-accent-pill"
+                    onClick={() => homeUploadInputRef.current?.click()}
+                  >
+                    {nasStatus?.enabled ? 'Upload Songs to Pi' : 'Import Audio Files'}
+                  </button>
+                  <button
+                    type="button"
+                    className="pill-action-btn"
+                    onClick={() => createCustomPlaylist()}
+                  >
+                    <PlusIcon size={14} />
+                    <span>Create Playlist</span>
+                  </button>
+                </div>
               </div>
             </section>
-          )}
-
-          {/* Shelf 2: Recently Played / Synthesizer Originals */}
-          {recentTracks.length > 0 && (
-            <section className="content-shelf">
-              <div className="shelf-header">
-                <h2 className="shelf-title">
-                  {homeChip === 'originals' ? 'Polyphonic Synth Originals' : 'Recently played'}
-                </h2>
-              </div>
-              <div className="media-card-grid">
-                {(homeChip === 'originals' ? allTracks.slice(0, 6) : recentTracks.slice(0, 6)).map(
-                  (trk) => (
-                    <MediaCard
-                      key={trk.id}
-                      title={trk.title}
-                      subtitle={`${trk.artistName} • ${trk.bpm} BPM ${trk.genre}`}
-                      color={trk.color}
-                      secondaryColor={trk.secondaryColor}
-                      seed={trk.rootMidi + trk.bpm}
-                      isActive={isPlaying && currentTrack.id === trk.id}
-                      onOpen={() => navigate(`/album/${trk.albumId}`)}
-                      onPlay={() =>
-                        playTrack(
-                          trk.id,
-                          allTracks.map((t) => t.id),
-                          'SpotiFree Catalog',
-                          '/',
-                        )
-                      }
-                    />
-                  ),
-                )}
-              </div>
-            </section>
-          )}
-
-          {/* Shelf 3: Popular Albums & EPs */}
-          <section className="content-shelf">
-            <div className="shelf-header">
-              <h2 className="shelf-title">Popular albums and singles</h2>
-            </div>
-            <div className="media-card-grid">
-              {albums.slice(0, 6).map((al) => (
-                <MediaCard
-                  key={al.id}
-                  title={al.title}
-                  subtitle={`${al.year} • ${al.artistName}`}
-                  color={al.color}
-                  secondaryColor={al.secondaryColor}
-                  seed={al.patternSeed}
-                  isActive={isPlaying && contextPath === `/album/${al.id}`}
-                  onOpen={() => navigate(`/album/${al.id}`)}
-                  onPlay={() => {
-                    if (isPlaying && contextPath === `/album/${al.id}`) {
-                      togglePlayPause();
-                    } else {
-                      playTrack(al.trackIds[0], al.trackIds, al.title, `/album/${al.id}`);
-                    }
-                  }}
-                />
-              ))}
-            </div>
-          </section>
-
-          {/* Shelf 4: Featured Verified Artists */}
-          <section className="content-shelf">
-            <div className="shelf-header">
-              <h2 className="shelf-title">Your favorite artists</h2>
-            </div>
-            <div className="media-card-grid">
-              {artists.slice(0, 6).map((ar, idx) => {
-                const arTracks = allTracks.filter((t) => t.artistId === ar.id);
-                return (
-                  <MediaCard
-                    key={ar.id}
-                    title={ar.name}
-                    subtitle="Artist"
-                    color={ar.color}
-                    secondaryColor={ar.secondaryColor}
-                    seed={600 + idx}
-                    isArtist
-                    isActive={isPlaying && contextPath === `/artist/${ar.id}`}
-                    onOpen={() => navigate(`/artist/${ar.id}`)}
-                    onPlay={() => {
-                      if (arTracks[0]) {
-                        playTrack(
-                          arTracks[0].id,
-                          arTracks.map((t) => t.id),
-                          ar.name,
-                          `/artist/${ar.id}`,
+          ) : (
+            <>
+              {/* Shelf: Your Playlists */}
+              {(homeChip === 'all' || homeChip === 'playlists') && (
+                <section className="content-shelf">
+                  <div className="shelf-header">
+                    <h2 className="shelf-title">Your Playlists</h2>
+                    <button
+                      type="button"
+                      className="text-link-btn"
+                      onClick={() => createCustomPlaylist()}
+                    >
+                      + Create playlist
+                    </button>
+                  </div>
+                  {allPlaylists.length > 0 ? (
+                    <div className="media-card-grid">
+                      {allPlaylists.slice(0, 8).map((pl) => {
+                        const cov = resolvePlaylistCover(pl, getTrack);
+                        return (
+                          <MediaCard
+                            key={pl.id}
+                            title={pl.title}
+                            subtitle={
+                              pl.description ||
+                              `${pl.trackIds.length} ${pl.trackIds.length === 1 ? 'song' : 'songs'}`
+                            }
+                            color={pl.color}
+                            secondaryColor={pl.secondaryColor}
+                            imageUrl={cov.imageUrl}
+                            mosaicTiles={cov.mosaicTiles}
+                            seed={pl.patternSeed}
+                            isActive={isPlaying && contextPath === `/playlist/${pl.id}`}
+                            onOpen={() => navigate(`/playlist/${pl.id}`)}
+                            onPlay={() => {
+                              if (isPlaying && contextPath === `/playlist/${pl.id}`) {
+                                togglePlayPause();
+                              } else if (pl.trackIds[0]) {
+                                playTrack(pl.trackIds[0], pl.trackIds, pl.title, `/playlist/${pl.id}`);
+                              }
+                            }}
+                          />
                         );
-                      }
-                    }}
-                  />
-                );
-              })}
-            </div>
-          </section>
+                      })}
+                    </div>
+                  ) : homeChip === 'playlists' ? (
+                    <div className="local-files-dropzone">
+                      <h3>No playlists yet</h3>
+                      <p>Create your first playlist to organize your uploaded songs.</p>
+                      <button
+                        type="button"
+                        className="bright-accent-pill"
+                        onClick={() => createCustomPlaylist()}
+                      >
+                        Create Playlist
+                      </button>
+                    </div>
+                  ) : null}
+                </section>
+              )}
+
+              {/* Shelf: Recently Played */}
+              {(homeChip === 'all' || homeChip === 'music') && recentTracks.length > 0 && (
+                <section className="content-shelf">
+                  <div className="shelf-header">
+                    <h2 className="shelf-title">Recently played</h2>
+                  </div>
+                  <div className="media-card-grid">
+                    {recentTracks.slice(0, 8).map((trk) => (
+                      <MediaCard
+                        key={trk.id}
+                        title={trk.title}
+                        subtitle={trk.artistName}
+                        color={trk.color}
+                        secondaryColor={trk.secondaryColor}
+                        imageUrl={trk.coverUrl}
+                        seed={trk.rootMidi + trk.bpm}
+                        isActive={isPlaying && currentTrack?.id === trk.id}
+                        onOpen={() =>
+                          navigate(
+                            trk.albumTitle === 'Pi NAS Storage' || trk.albumTitle === 'Local Files'
+                              ? '/collection/local-files'
+                              : `/album/${trk.albumId}`,
+                          )
+                        }
+                        onLongPress={() => setOptionsTrack(trk)}
+                        onPlay={() =>
+                          playTrack(
+                            trk.id,
+                            allTracks.map((t) => t.id),
+                            nasStatus?.enabled ? 'Pi NAS Music' : 'Local Files',
+                            '/collection/local-files',
+                          )
+                        }
+                      />
+                    ))}
+                  </div>
+                </section>
+              )}
+
+              {/* Shelf: Your Songs */}
+              {(homeChip === 'all' || homeChip === 'music') && (
+                <section className="content-shelf">
+                  <div className="shelf-header">
+                    <h2 className="shelf-title">
+                      {nasStatus?.enabled ? 'Your Pi NAS Songs' : 'Your Songs'}
+                    </h2>
+                    <button
+                      type="button"
+                      className="text-link-btn"
+                      onClick={() => navigate('/collection/local-files')}
+                    >
+                      Show all ({allTracks.length})
+                    </button>
+                  </div>
+                  <div className="media-card-grid">
+                    {allTracks.slice(0, 12).map((trk) => (
+                      <MediaCard
+                        key={trk.id}
+                        title={trk.title}
+                        subtitle={trk.artistName}
+                        color={trk.color}
+                        secondaryColor={trk.secondaryColor}
+                        imageUrl={trk.coverUrl}
+                        seed={trk.rootMidi + trk.bpm}
+                        isActive={isPlaying && currentTrack?.id === trk.id}
+                        onOpen={() =>
+                          playTrack(
+                            trk.id,
+                            allTracks.map((t) => t.id),
+                            nasStatus?.enabled ? 'Pi NAS Music' : 'Local Files',
+                            '/collection/local-files',
+                          )
+                        }
+                        onLongPress={() => setOptionsTrack(trk)}
+                        onPlay={() => {
+                          if (isPlaying && currentTrack?.id === trk.id) {
+                            togglePlayPause();
+                          } else {
+                            playTrack(
+                              trk.id,
+                              allTracks.map((t) => t.id),
+                              nasStatus?.enabled ? 'Pi NAS Music' : 'Local Files',
+                              '/collection/local-files',
+                            );
+                          }
+                        }}
+                      />
+                    ))}
+                  </div>
+                </section>
+              )}
+
+              {/* Shelf: Your Albums */}
+              {(homeChip === 'all' || homeChip === 'music') && albums.length > 0 && (
+                <section className="content-shelf">
+                  <div className="shelf-header">
+                    <h2 className="shelf-title">Your Albums</h2>
+                  </div>
+                  <div className="media-card-grid">
+                    {albums.slice(0, 8).map((al) => (
+                      <MediaCard
+                        key={al.id}
+                        title={al.title}
+                        subtitle={`${al.artistName} • ${al.trackIds.length} ${al.trackIds.length === 1 ? 'song' : 'songs'}`}
+                        color={al.color}
+                        secondaryColor={al.secondaryColor}
+                        imageUrl={al.coverUrl}
+                        seed={al.patternSeed}
+                        isActive={isPlaying && contextPath === `/album/${al.id}`}
+                        onOpen={() => navigate(`/album/${al.id}`)}
+                        onPlay={() => {
+                          if (isPlaying && contextPath === `/album/${al.id}`) {
+                            togglePlayPause();
+                          } else if (al.trackIds[0]) {
+                            playTrack(al.trackIds[0], al.trackIds, al.title, `/album/${al.id}`);
+                          }
+                        }}
+                      />
+                    ))}
+                  </div>
+                </section>
+              )}
+
+              {/* Shelf: Your Artists */}
+              {(homeChip === 'all' || homeChip === 'music') && artists.length > 0 && (
+                <section className="content-shelf">
+                  <div className="shelf-header">
+                    <h2 className="shelf-title">Your Artists</h2>
+                  </div>
+                  <div className="media-card-grid">
+                    {artists.slice(0, 8).map((ar, idx) => {
+                      const arTracks = allTracks.filter((t) => t.artistId === ar.id);
+                      return (
+                        <MediaCard
+                          key={ar.id}
+                          title={ar.name}
+                          subtitle={`${arTracks.length} ${arTracks.length === 1 ? 'song' : 'songs'}`}
+                          color={ar.color}
+                          secondaryColor={ar.secondaryColor}
+                          imageUrl={ar.coverUrl}
+                          seed={600 + idx}
+                          isArtist
+                          isActive={isPlaying && contextPath === `/artist/${ar.id}`}
+                          onOpen={() => navigate(`/artist/${ar.id}`)}
+                          onPlay={() => {
+                            if (arTracks[0]) {
+                              playTrack(
+                                arTracks[0].id,
+                                arTracks.map((t) => t.id),
+                                ar.name,
+                                `/artist/${ar.id}`,
+                              );
+                            }
+                          }}
+                        />
+                      );
+                    })}
+                  </div>
+                </section>
+              )}
+            </>
+          )}
 
           <footer className="main-footer">
-            <div className="main-footer__cols">
-              <div>
-                <h4>Architecture</h4>
-                <span>Encore Dark Theme Tokens</span>
-                <span>4-Row Bento CSS Grid</span>
-                <span>Resizable Panels</span>
-              </div>
-              <div>
-                <h4>Audio Engine</h4>
-                <span>Web Audio Polyphonic Synth</span>
-                <span>Real-Time FFT Spectrum</span>
-                <span>Local MP3/WAV/FLAC Support</span>
-              </div>
-              <div>
-                <h4>Shortcuts</h4>
-                <span>Space — Play / Pause</span>
-                <span>Ctrl+K — Global Search</span>
-                <span>L / S / R — Like / Shuffle / Repeat</span>
-              </div>
-            </div>
-            <div className="main-footer__copy">
-              <span>© 2026 SpotiFree — Clean-room web player built from REA structural tokens</span>
+           <div className="main-footer__copy">
+              <span>SpotiFree — Personal Music Player</span>
               <button
                 type="button"
                 className="text-link-btn"
                 onClick={() => navigate('/collection/local-files')}
               >
-                <PlusIcon size={12} /> Import Local Audio
+                <PlusIcon size={12} /> {nasStatus?.enabled ? 'Upload to Pi' : 'Import Local Audio'}
               </button>
             </div>
           </footer>
         </div>
       </div>
+      <TrackOptionsSheet track={optionsTrack} onClose={() => setOptionsTrack(null)} />
     </main>
   );
 };
@@ -1711,11 +2055,14 @@ interface MediaCardProps {
   subtitle: string;
   color: string;
   secondaryColor: string;
+  imageUrl?: string;
+  mosaicTiles?: MosaicTile[];
   seed: number;
   isArtist?: boolean;
   isActive?: boolean;
   onOpen: () => void;
   onPlay: () => void;
+  onLongPress?: () => void;
 }
 
 const MediaCard: React.FC<MediaCardProps> = ({
@@ -1723,45 +2070,109 @@ const MediaCard: React.FC<MediaCardProps> = ({
   subtitle,
   color,
   secondaryColor,
+  imageUrl,
+  mosaicTiles,
   seed,
   isArtist,
   isActive,
   onOpen,
   onPlay,
-}) => (
-  <div
-    className="media-card"
-    onClick={onOpen}
-    role="button"
-    tabIndex={0}
-    onKeyDown={(e) => {
-      if (e.key === 'Enter') onOpen();
-    }}
-  >
-    <div className="media-card__art-wrap">
-      <CoverArt
-        variant={isArtist ? 'artist' : 'default'}
-        color={color}
-        secondaryColor={secondaryColor}
-        seed={seed}
-        title={!isArtist ? title : undefined}
-        rounded={isArtist ? 'full' : 'md'}
-      />
-      <button
-        type="button"
-        className={`card-floating-play ${isActive ? 'is-visible' : ''}`}
-        onClick={(e) => {
-          e.stopPropagation();
-          onPlay();
-        }}
-        aria-label={`Play ${title}`}
-      >
-        {isActive ? <PauseIcon size={18} /> : <PlayIcon size={18} />}
-      </button>
+  onLongPress,
+}) => {
+  const holdTimerRef = useRef<number | null>(null);
+  const startPosRef = useRef<{ x: number; y: number } | null>(null);
+  const suppressClickRef = useRef(false);
+
+  const clearHold = () => {
+    if (holdTimerRef.current !== null) {
+      window.clearTimeout(holdTimerRef.current);
+      holdTimerRef.current = null;
+    }
+    startPosRef.current = null;
+  };
+
+  useEffect(() => () => clearHold(), []);
+
+  return (
+    <div
+      className="media-card"
+      onClick={() => {
+        if (suppressClickRef.current) {
+          suppressClickRef.current = false;
+          return;
+        }
+        onOpen();
+      }}
+      onPointerDown={(e) => {
+        if (!onLongPress) return;
+        if (e.pointerType === 'mouse' && e.button !== 0) return;
+        clearHold();
+        startPosRef.current = { x: e.clientX, y: e.clientY };
+        holdTimerRef.current = window.setTimeout(() => {
+          holdTimerRef.current = null;
+          suppressClickRef.current = true;
+          window.setTimeout(() => {
+            suppressClickRef.current = false;
+          }, 450);
+          if (typeof navigator !== 'undefined' && 'vibrate' in navigator) {
+            try {
+              navigator.vibrate(18);
+            } catch {
+              // Ignore
+            }
+          }
+          onLongPress();
+        }, 650);
+      }}
+      onPointerMove={(e) => {
+        if (!startPosRef.current) return;
+        if (
+          Math.abs(e.clientX - startPosRef.current.x) > 8 ||
+          Math.abs(e.clientY - startPosRef.current.y) > 8
+        ) {
+          clearHold();
+        }
+      }}
+      onPointerUp={clearHold}
+      onPointerCancel={clearHold}
+      onContextMenu={(e) => {
+        if (!onLongPress) return;
+        e.preventDefault();
+        if (!startPosRef.current) onLongPress();
+      }}
+      role="button"
+      tabIndex={0}
+      onKeyDown={(e) => {
+        if (e.key === 'Enter') onOpen();
+      }}
+    >
+      <div className="media-card__art-wrap">
+        <CoverArt
+          variant={isArtist ? 'artist' : mosaicTiles ? 'mosaic' : 'default'}
+          imageUrl={imageUrl}
+          mosaicTiles={mosaicTiles}
+          color={color}
+          secondaryColor={secondaryColor}
+          seed={seed}
+          title={!isArtist && !imageUrl && !mosaicTiles ? title : undefined}
+          rounded={isArtist ? 'full' : 'md'}
+        />
+        <button
+          type="button"
+          className={`card-floating-play ${isActive ? 'is-visible' : ''}`}
+          onClick={(e) => {
+            e.stopPropagation();
+            onPlay();
+          }}
+          aria-label={`Play ${title}`}
+        >
+          {isActive ? <PauseIcon size={18} /> : <PlayIcon size={18} />}
+        </button>
+      </div>
+      <div className="media-card__title" title={title}>
+        {title}
+      </div>
+      <div className="media-card__sub">{subtitle}</div>
     </div>
-    <div className="media-card__title" title={title}>
-      {title}
-    </div>
-    <div className="media-card__sub">{subtitle}</div>
-  </div>
-);
+  );
+};
