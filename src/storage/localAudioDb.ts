@@ -14,6 +14,15 @@ interface StoredLocalAudioRecord {
   blob: Blob;
 }
 
+function slugify(value: string): string {
+  return (
+    value
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, '-')
+      .replace(/^-+|-+$/g, '') || 'unknown'
+  );
+}
+
 function openAudioDb(): Promise<IDBDatabase | null> {
   if (typeof window === 'undefined' || !('indexedDB' in window)) {
     return Promise.resolve(null);
@@ -40,9 +49,9 @@ function recordToTrack(rec: StoredLocalAudioRecord): Track {
   return {
     id: rec.id,
     title: rec.title,
-    artistId: 'art-neon-harbor',
+    artistId: `artist-${slugify(rec.artistName)}`,
     artistName: rec.artistName,
-    albumId: 'alb-chrome-horizon',
+    albumId: 'album-local-files',
     albumTitle: 'Local Files',
     durationSec: rec.durationSec,
     plays: 1,
@@ -56,10 +65,7 @@ function recordToTrack(rec: StoredLocalAudioRecord): Track {
     drumStyle: 'minimal',
     chords: [[0, 4, 7]],
     melody: [0, 4, 7, 12],
-    lyrics: [
-      { timeSec: 0, text: `♪ Playing local audio file: ${rec.fileName}` },
-      { timeSec: 8, text: 'Stored offline in SpotiFree IndexedDB device storage' },
-    ],
+    lyrics: [],
     audioUrl: url,
     isLocalFile: true,
   };

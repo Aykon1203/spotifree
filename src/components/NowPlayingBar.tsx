@@ -17,12 +17,11 @@ import {
 } from './Icons';
 import { formatDuration, useSpotiFree } from '../state/store';
 
-const DEVICES = [
-  'This Web Browser (SpotiFree Web Audio)',
-  'Linux Desktop (CEF Host • Flatpak)',
-  'Studio Monitors (USB DAC 24-bit)',
-  'Living Room Speaker (Spotify Connect)',
-];
+function deviceTypeLabel(type: 'local' | 'sonos' | 'cast'): string {
+  if (type === 'sonos') return 'Sonos';
+  if (type === 'cast') return 'Cast';
+  return 'Local';
+}
 
 export const NowPlayingBar: React.FC = () => {
   const {
@@ -48,8 +47,14 @@ export const NowPlayingBar: React.FC = () => {
     rightSidebarOpen,
     rightSidebarTab,
     openRightPanel,
+    devices,
+    activeDeviceId,
     activeDevice,
-    setActiveDevice,
+    devicesRefreshing,
+    transferringDeviceId,
+    refreshDevices,
+    transferPlayback,
+    nasStatus,
     sampleSpectrum,
   } = useSpotiFree();
 
@@ -75,7 +80,11 @@ export const NowPlayingBar: React.FC = () => {
       const barWidth = (canvas.width - gap * (barCount - 1)) / barCount;
 
       for (let i = 0; i < barCount; i++) {
-        const raw = hasSignal ? bins[i + 1] / 255 : isPlaying ? 0.25 + 0.2 * Math.sin(Date.now() / 160 + i) : 0.12;
+        const raw = hasSignal
+          ? bins[i + 1] / 255
+          : isPlaying
+            ? 0.25 + 0.2 * Math.sin(Date.now() / 160 + i)
+            : 0.12;
         const h = Math.max(2, Math.round(raw * canvas.height));
         const x = i * (barWidth + gap);
         const y = canvas.height - h;
@@ -91,12 +100,11 @@ export const NowPlayingBar: React.FC = () => {
     return () => window.cancelAnimationFrame(rafId);
   }, [isPlaying, sampleSpectrum]);
 
+  const durationSec = currentTrack?.durationSec ?? 0;
   const progressPct =
-    currentTrack.durationSec > 0
-      ? Math.min(100, Math.max(0, (progressSec / currentTrack.durationSec) * 100))
-      : 0;
+    durationSec > 0 ? Math.min(100, Math.max(0, (progressSec / durationSec) * 100)) : 0;
 
-  const liked = isTrackLiked(currentTrack.id);
+  const liked = currentTrack ? isTrackLiked(currentTrack.id) : false;
   const isLyricsActive = currentPath === '/lyrics';
   const isNpvActive = rightSidebarOpen && rightSidebarTab === 'npv';
   const isQueueActive = rightSidebarOpen && rightSidebarTab === 'queue';
@@ -113,59 +121,82 @@ export const NowPlayingBar: React.FC = () => {
     <footer className="now-playing-bar" data-testid="now-playing-bar">
       {/* Left: Track artwork, title/artist, Like toggle */}
       <div className="npb-left" data-testid="now-playing-widget">
-        <button
-          type="button"
-          className="npb-cover-btn"
-          data-testid="cover-art-button"
-          onClick={() => openRightPanel('npv')}
-          title="Toggle Now Playing View"
-        >
-          <CoverArt
-            variant={currentTrack.isLocalFile ? 'local' : 'default'}
-            imageUrl={currentTrack.coverUrl}
-            color={currentTrack.color}
-            secondaryColor={currentTrack.secondaryColor}
-            seed={currentTrack.rootMidi + currentTrack.bpm}
-            size={56}
-            rounded="sm"
-          />
-        </button>
-
-        <div className="npb-meta">
-          <button
-            type="button"
-            className="npb-title-link"
-            data-testid="context-item-info-title"
-            onClick={() =>
-              navigate(currentTrack.isLocalFile ? '/collection/local-files' : `/album/${currentTrack.albumId}`)
-            }
-          >
-            {currentTrack.title}
-          </button>
-          <div className="npb-artists" data-testid="context-item-info-subtitles">
+        {currentTrack ? (
+          <>
             <button
               type="button"
-              className="npb-artist-link"
-              onClick={() => navigate(`/artist/${currentTrack.artistId}`)}
+              className="npb-cover-btn"
+              data-testid="cover-art-button"
+              onClick={() => openRightPanel('npv')}
+              title="Toggle Now Playing View"
             >
-              {currentTrack.artistName}
+              <CoverArt
+                variant={currentTrack.isLocalFile ? 'local' : 'default'}
+                imageUrl={currentTrack.coverUrl}
+                color={currentTrack.color}
+                secondaryColor={currentTrack.secondaryColor}
+                seed={currentTrack.rootMidi + currentTrack.bpm}
+                size={56}
+                rounded="sm"
+              />
             </button>
-            {currentTrack.featuring && (
-              <span className="npb-featuring">, {currentTrack.featuring}</span>
-            )}
-          </div>
-        </div>
 
-        <button
-          type="button"
-          className={`npb-like-btn ${liked ? 'is-liked' : ''}`}
-          data-testid="add-button"
-          onClick={() => toggleLikeTrack(currentTrack.id)}
-          aria-label={liked ? 'Remove from Liked Songs' : 'Add to Liked Songs'}
-          title={liked ? 'Remove from Liked Songs (L)' : 'Save to Your Library (L)'}
-        >
-          <LikedCheckIcon size={16} checked={liked} />
-        </button>
+            <div className="npb-meta">
+              <button
+                type="button"
+                className="npb-title-link"
+                data-testid="context-item-info-title"
+                onClick={() => navigate(`/album/${currentTrack.albumId}`)}
+              >
+                {currentTrack.title}
+              </button>
+              <div className="npb-artists" data-testid="context-item-info-subtitles">
+                <button
+                  type="button"
+                  className="npb-artist-link"
+                  onClick={() => navigate(`/artist/${currentTrack.artistId}`)}
+                >
+                  {currentTrack.artistName}
+                </button>
+                {currentTrack.featuring && (
+                  <span className="npb-featuring">, {currentTrack.featuring}</span>
+                )}
+              </div>
+            </div>
+
+            <button
+              type="button"
+              className={`npb-like-btn ${liked ? 'is-liked' : ''}`}
+              data-testid="add-button"
+              onClick={() => toggleLikeTrack(currentTrack.id)}
+              aria-label={liked ? 'Remove from Liked Songs' : 'Add to Liked Songs'}
+              title={liked ? 'Remove from Liked Songs (L)' : 'Save to Your Library (L)'}
+            >
+              <LikedCheckIcon size={16} checked={liked} />
+            </button>
+          </>
+        ) : (
+          <>
+            <div className="npb-cover-btn">
+              <CoverArt
+                variant="local"
+                color="#282828"
+                secondaryColor="#181818"
+                seed={1}
+                size={56}
+                rounded="sm"
+              />
+            </div>
+            <div className="npb-meta">
+              <span className="npb-title-link">No track selected</span>
+              <div className="npb-artists">
+                <span className="npb-featuring">
+                  {nasStatus?.enabled ? 'Upload songs to your Pi' : 'Import audio files to play'}
+                </span>
+              </div>
+            </div>
+          </>
+        )}
       </div>
 
       {/* Center: Transport buttons + Progress scrubber */}
@@ -176,6 +207,7 @@ export const NowPlayingBar: React.FC = () => {
             className={`npb-icon-btn ${shuffle ? 'is-active has-dot' : ''}`}
             data-testid="control-button-shuffle"
             onClick={toggleShuffle}
+            disabled={!currentTrack}
             aria-label="Enable shuffle"
             title="Shuffle (S)"
           >
@@ -187,6 +219,7 @@ export const NowPlayingBar: React.FC = () => {
             className="npb-icon-btn"
             data-testid="control-button-skip-back"
             onClick={skipPrevious}
+            disabled={!currentTrack}
             aria-label="Previous"
             title="Previous (P)"
           >
@@ -198,6 +231,7 @@ export const NowPlayingBar: React.FC = () => {
             className="npb-play-btn"
             data-testid="control-button-playpause"
             onClick={togglePlayPause}
+            disabled={!currentTrack}
             aria-label={isPlaying ? 'Pause' : 'Play'}
             title={isPlaying ? 'Pause (Space)' : 'Play (Space)'}
           >
@@ -209,6 +243,7 @@ export const NowPlayingBar: React.FC = () => {
             className="npb-icon-btn"
             data-testid="control-button-skip-forward"
             onClick={skipNext}
+            disabled={!currentTrack}
             aria-label="Next"
             title="Next (N)"
           >
@@ -220,6 +255,7 @@ export const NowPlayingBar: React.FC = () => {
             className={`npb-icon-btn ${repeatMode !== 'off' ? 'is-active has-dot' : ''}`}
             data-testid="control-button-repeat"
             onClick={cycleRepeatMode}
+            disabled={!currentTrack}
             aria-label="Repeat"
             title="Repeat (R)"
           >
@@ -229,7 +265,7 @@ export const NowPlayingBar: React.FC = () => {
 
         <div className="npb-scrubber-row" data-testid="playback-progressbar">
           <span className="npb-time" data-testid="playback-position">
-            {formatDuration(progressSec)}
+            {formatDuration(currentTrack ? progressSec : 0)}
           </span>
           <div className="encore-slider">
             <div className="encore-slider__track" data-testid="progress-bar-background">
@@ -242,16 +278,17 @@ export const NowPlayingBar: React.FC = () => {
             <input
               type="range"
               min={0}
-              max={currentTrack.durationSec}
+              max={durationSec || 1}
               step={0.25}
-              value={Math.min(progressSec, currentTrack.durationSec)}
+              value={currentTrack ? Math.min(progressSec, durationSec) : 0}
               onChange={(e) => seekTo(Number(e.target.value))}
+              disabled={!currentTrack}
               className="encore-slider__input"
               aria-label="Seek playback position"
             />
           </div>
           <span className="npb-time" data-testid="playback-duration">
-            {formatDuration(currentTrack.durationSec)}
+            {formatDuration(durationSec)}
           </span>
         </div>
       </div>
@@ -300,39 +337,68 @@ export const NowPlayingBar: React.FC = () => {
           <button
             type="button"
             className={`npb-icon-btn ${
-              activeDevice !== DEVICES[0] || deviceMenuOpen ? 'is-active has-dot' : ''
+              activeDeviceId !== 'local' || deviceMenuOpen ? 'is-active has-dot' : ''
             }`}
-            onClick={() => setDeviceMenuOpen((v) => !v)}
-            aria-label="Connect to a device"
-            title={`Connect to a device (${activeDevice})`}
+            onClick={() => {
+              const next = !deviceMenuOpen;
+              setDeviceMenuOpen(next);
+              if (next) void refreshDevices(false);
+            }}
+            aria-label="Choose Device"
+            title={`Choose Device (${activeDevice})`}
           >
             <DevicesIcon size={16} />
           </button>
 
           {deviceMenuOpen && (
-            <div className="device-popover" role="dialog" aria-label="Connect to a device">
+            <div className="device-popover" role="dialog" aria-label="Choose Device">
               <div className="device-popover__current">
                 <DevicesIcon size={20} className="text-accent" />
-                <div>
+                <div className="device-popover__current-meta">
                   <div className="device-popover__heading">Current device</div>
                   <div className="device-popover__active-name">{activeDevice}</div>
                 </div>
-              </div>
-              <div className="device-popover__label">Select another device</div>
-              {DEVICES.map((dev) => (
                 <button
-                  key={dev}
                   type="button"
-                  className={`device-option ${dev === activeDevice ? 'is-selected' : ''}`}
-                  onClick={() => {
-                    setActiveDevice(dev);
-                    setDeviceMenuOpen(false);
-                  }}
+                  className="text-link-btn"
+                  disabled={devicesRefreshing}
+                  onClick={() => void refreshDevices(true)}
                 >
-                  <DevicesIcon size={15} />
-                  <span>{dev}</span>
+                  {devicesRefreshing ? 'Scanning…' : 'Scan'}
                 </button>
-              ))}
+              </div>
+              <div className="device-popover__label">Select a device</div>
+              {devices.map((dev) => {
+                const selected = dev.id === activeDeviceId;
+                const busy = transferringDeviceId === dev.id;
+                return (
+                  <button
+                    key={dev.id}
+                    type="button"
+                    className={`device-option ${selected ? 'is-selected' : ''} ${
+                      !dev.available ? 'is-unavailable' : ''
+                    }`}
+                    disabled={!dev.available || Boolean(transferringDeviceId)}
+                    onClick={() => {
+                      void transferPlayback(dev.id);
+                      setDeviceMenuOpen(false);
+                    }}
+                  >
+                    <DevicesIcon size={15} />
+                    <span className="device-option__name">
+                      {busy ? `Connecting to ${dev.name}…` : dev.name}
+                    </span>
+                    <span className="device-option__badge">
+                      {!dev.available ? 'Offline' : deviceTypeLabel(dev.type)}
+                    </span>
+                  </button>
+                );
+              })}
+              {devices.length === 1 && (
+                <p className="device-popover__empty">
+                  No Sonos or Cast speakers found yet. Make sure speakers are on your Wi-Fi and tap Scan.
+                </p>
+              )}
             </div>
           )}
         </div>

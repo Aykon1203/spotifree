@@ -1,4 +1,4 @@
-const CACHE_NAME = 'spotifree-pwa-v3';
+const CACHE_NAME = 'spotifree-pwa-v21';
 const APP_SHELL = [
   '/',
   '/index.html',

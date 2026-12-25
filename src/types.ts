@@ -3,6 +3,15 @@ export interface LyricLine {
   text: string;
 }
 
+export type LyricsStatus = 'idle' | 'loading' | 'synced' | 'plain' | 'instrumental' | 'empty';
+
+export interface TrackLyricsState {
+  status: LyricsStatus;
+  syncedLines: LyricLine[];
+  plainLines: string[];
+  source: 'lrclib' | 'cache' | 'none';
+}
+
 export type SynthPreset =
   | 'synthwave'
   | 'lofi'
@@ -52,6 +61,15 @@ export interface NasStatus {
   totalBytes: number;
 }
 
+export type PlaybackDeviceType = 'local' | 'sonos' | 'cast';
+
+export interface PlaybackDevice {
+  id: string;
+  name: string;
+  type: PlaybackDeviceType;
+  available: boolean;
+}
+
 export interface Artist {
   id: string;
   name: string;
@@ -62,6 +80,7 @@ export interface Artist {
   topCity: string;
   color: string;
   secondaryColor: string;
+  coverUrl?: string;
   genres: string[];
 }
 
@@ -74,6 +93,7 @@ export interface Album {
   type: 'Album' | 'EP' | 'Single';
   color: string;
   secondaryColor: string;
+  coverUrl?: string;
   patternSeed: number;
   trackIds: string[];
 }
@@ -87,48 +107,16 @@ export interface Playlist {
   pinned?: boolean;
   color: string;
   secondaryColor: string;
+  coverUrl?: string;
   patternSeed: number;
   followersCount: number;
   trackIds: string[];
 }
 
-export interface BrowseCategory {
-  id: string;
-  title: string;
-  subtitle: string;
-  color: string;
-  genreMatch: string;
-  featuredTrackId: string;
-}
-
-export interface FriendActivityItem {
-  id: string;
-  friendName: string;
-  initials: string;
-  avatarColor: string;
-  trackId: string;
-  contextName: string;
-  contextPath: string;
-  timeAgo: string;
-}
-
-export interface WhatsNewItem {
-  id: string;
-  title: string;
-  subtitle: string;
-  type: 'Album' | 'Single' | 'Playlist';
-  targetPath: string;
-  releaseLabel: string;
-  color: string;
-  secondaryColor: string;
-  patternSeed: number;
-  isUnread?: boolean;
-}
-
 export type RepeatMode = 'off' | 'context' | 'track';
-export type RightPanelTab = 'npv' | 'queue' | 'friends';
+export type RightPanelTab = 'npv' | 'queue';
 export type LibraryFilter = 'all' | 'playlists' | 'artists' | 'albums' | 'local';
 export type LibrarySort = 'recents' | 'added' | 'alphabetical' | 'creator';
 export type LibraryViewMode = 'list' | 'compact' | 'grid';
-export type HomeFeedChip = 'all' | 'music' | 'originals';
+export type HomeFeedChip = 'all' | 'music' | 'playlists';
 export type SearchCategoryChip = 'all' | 'tracks' | 'artists' | 'albums' | 'playlists';

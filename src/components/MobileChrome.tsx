@@ -10,6 +10,7 @@ import {
   LibraryIcon,
   LikedCheckIcon,
   LyricsMicIcon,
+  MoreHorizontalIcon,
   PauseIcon,
   PlayIcon,
   PlusIcon,
@@ -21,6 +22,7 @@ import {
   SkipForwardIcon,
 } from './Icons';
 import { formatDuration, useSpotiFree } from '../state/store';
+import { TrackOptionsSheet } from './TrackOptionsSheet';
 
 export const MobileChrome: React.FC = () => {
   const {
@@ -52,20 +54,27 @@ export const MobileChrome: React.FC = () => {
     playTrack,
     removeFromQueue,
     clearQueue,
+    devices,
+    activeDeviceId,
     activeDevice,
+    devicesRefreshing,
+    transferringDeviceId,
+    refreshDevices,
+    transferPlayback,
   } = useSpotiFree();
 
   const [showQueueInSheet, setShowQueueInSheet] = useState(false);
+  const [showDevicesInSheet, setShowDevicesInSheet] = useState(false);
+  const [optionsMenuOpen, setOptionsMenuOpen] = useState(false);
   const mobileFileRef = useRef<HTMLInputElement | null>(null);
 
-  const liked = isTrackLiked(currentTrack.id);
+  const liked = currentTrack ? isTrackLiked(currentTrack.id) : false;
+  const durationSec = currentTrack?.durationSec ?? 0;
   const progressPct =
-    currentTrack.durationSec > 0
-      ? Math.min(100, Math.max(0, (progressSec / currentTrack.durationSec) * 100))
-      : 0;
+    durationSec > 0 ? Math.min(100, Math.max(0, (progressSec / durationSec) * 100)) : 0;
 
   const isHome = currentPath === '/';
-  const isSearch = currentPath.startsWith('/search') || currentPath.startsWith('/genre/');
+  const isSearch = currentPath.startsWith('/search');
   const isLibrary =
     currentPath === '/library' ||
     currentPath.startsWith('/collection/') ||
@@ -76,7 +85,7 @@ export const MobileChrome: React.FC = () => {
       <input
         ref={mobileFileRef}
         type="file"
-        accept="audio/*,.mp3,.wav,.ogg,.flac,.m4a"
+        accept="audio/*,.mp3,.wav,.ogg,.flac,.m4a,.aac,.opus"
         multiple
         hidden
         onChange={(e) => {
@@ -88,63 +97,65 @@ export const MobileChrome: React.FC = () => {
       />
 
       {/* Floating Spotify Mobile Mini-Player Pill */}
-      <div
-        className="mobile-mini-player"
-        style={{
-          background: `linear-gradient(90deg, ${currentTrack.color}dd 0%, #202020f2 100%)`,
-        }}
-        onClick={() => setMobilePlayerOpen(true)}
-        role="button"
-        tabIndex={0}
-        onKeyDown={(e) => {
-          if (e.key === 'Enter') setMobilePlayerOpen(true);
-        }}
-      >
-        <CoverArt
-          variant={currentTrack.isLocalFile ? 'local' : 'default'}
-          imageUrl={currentTrack.coverUrl}
-          color={currentTrack.color}
-          secondaryColor={currentTrack.secondaryColor}
-          seed={currentTrack.rootMidi + currentTrack.bpm}
-          size={40}
-          rounded="sm"
-        />
-        <div className="mobile-mini-player__meta">
-          <span className="mobile-mini-player__title">{currentTrack.title}</span>
-          <span className="mobile-mini-player__artist">{currentTrack.artistName}</span>
-        </div>
-
-        <button
-          type="button"
-          className={`mobile-mini-player__btn ${liked ? 'text-accent' : ''}`}
-          onClick={(e) => {
-            e.stopPropagation();
-            toggleLikeTrack(currentTrack.id);
+      {currentTrack && (
+        <div
+          className="mobile-mini-player"
+          style={{
+            background: `linear-gradient(90deg, ${currentTrack.color}dd 0%, #202020f2 100%)`,
           }}
-          aria-label={liked ? 'Remove from Liked Songs' : 'Save to Liked Songs'}
-        >
-          <LikedCheckIcon size={20} checked={liked} />
-        </button>
-
-        <button
-          type="button"
-          className="mobile-mini-player__btn"
-          onClick={(e) => {
-            e.stopPropagation();
-            togglePlayPause();
+          onClick={() => setMobilePlayerOpen(true)}
+          role="button"
+          tabIndex={0}
+          onKeyDown={(e) => {
+            if (e.key === 'Enter') setMobilePlayerOpen(true);
           }}
-          aria-label={isPlaying ? 'Pause' : 'Play'}
         >
-          {isPlaying ? <PauseIcon size={20} /> : <PlayIcon size={20} />}
-        </button>
-
-        <div className="mobile-mini-player__progress">
-          <div
-            className="mobile-mini-player__progress-fill"
-            style={{ width: `${progressPct}%` }}
+          <CoverArt
+            variant={currentTrack.isLocalFile ? 'local' : 'default'}
+            imageUrl={currentTrack.coverUrl}
+            color={currentTrack.color}
+            secondaryColor={currentTrack.secondaryColor}
+            seed={currentTrack.rootMidi + currentTrack.bpm}
+            size={40}
+            rounded="sm"
           />
+          <div className="mobile-mini-player__meta">
+            <span className="mobile-mini-player__title">{currentTrack.title}</span>
+            <span className="mobile-mini-player__artist">{currentTrack.artistName}</span>
+          </div>
+
+          <button
+            type="button"
+            className={`mobile-mini-player__btn ${liked ? 'text-accent' : ''}`}
+            onClick={(e) => {
+              e.stopPropagation();
+              toggleLikeTrack(currentTrack.id);
+            }}
+            aria-label={liked ? 'Remove from Liked Songs' : 'Save to Liked Songs'}
+          >
+            <LikedCheckIcon size={20} checked={liked} />
+          </button>
+
+          <button
+            type="button"
+            className="mobile-mini-player__btn"
+            onClick={(e) => {
+              e.stopPropagation();
+              togglePlayPause();
+            }}
+            aria-label={isPlaying ? 'Pause' : 'Play'}
+          >
+            {isPlaying ? <PauseIcon size={20} /> : <PlayIcon size={20} />}
+          </button>
+
+          <div className="mobile-mini-player__progress">
+            <div
+              className="mobile-mini-player__progress-fill"
+              style={{ width: `${progressPct}%` }}
+            />
+          </div>
         </div>
-      </div>
+      )}
 
       {/* Spotify Mobile Bottom Tab Bar */}
       <nav className="mobile-tab-bar" aria-label="Mobile navigation">
@@ -197,7 +208,7 @@ export const MobileChrome: React.FC = () => {
       </nav>
 
       {/* Full-Screen Mobile Now Playing Sheet */}
-      {mobilePlayerOpen && (
+      {mobilePlayerOpen && currentTrack && (
         <div
           className="mobile-np-sheet"
           style={{
@@ -213,6 +224,8 @@ export const MobileChrome: React.FC = () => {
               className="mobile-np-sheet__down"
               onClick={() => {
                 setShowQueueInSheet(false);
+                setShowDevicesInSheet(false);
+                setOptionsMenuOpen(false);
                 setMobilePlayerOpen(false);
               }}
               aria-label="Minimize player"
@@ -226,7 +239,8 @@ export const MobileChrome: React.FC = () => {
               type="button"
               className="mobile-np-sheet__context"
               onClick={() => {
-                setMobilePlayerOpen(false);
+                setOptionsMenuOpen(false);
+                setShowQueueInSheet(false);
                 navigate(contextPath);
               }}
             >
@@ -236,20 +250,78 @@ export const MobileChrome: React.FC = () => {
 
             <button
               type="button"
-              className={`mobile-np-sheet__icon ${showQueueInSheet ? 'text-accent' : ''}`}
-              onClick={() => setShowQueueInSheet((v) => !v)}
-              aria-label="Toggle Queue"
+              className={`mobile-np-sheet__icon ${optionsMenuOpen ? 'text-accent' : ''}`}
+              onClick={() => setOptionsMenuOpen(true)}
+              aria-label="Track options"
+              title="More options"
             >
-              <QueueIcon size={20} />
+              <MoreHorizontalIcon size={20} />
             </button>
           </div>
 
-          {showQueueInSheet ? (
+          {showDevicesInSheet ? (
+            <div className="mobile-np-sheet__queue">
+              <div className="queue-section">
+                <div className="queue-section__header">
+                  <h4 className="queue-section__title">Choose Device</h4>
+                  <button
+                    type="button"
+                    className="text-link-btn"
+                    disabled={devicesRefreshing}
+                    onClick={() => void refreshDevices(true)}
+                  >
+                    {devicesRefreshing ? 'Scanning…' : 'Scan'}
+                  </button>
+                </div>
+                <div className="mobile-device-picker">
+                  {devices.map((dev) => {
+                    const selected = dev.id === activeDeviceId;
+                    const busy = transferringDeviceId === dev.id;
+                    return (
+                      <button
+                        key={dev.id}
+                        type="button"
+                        className={`device-option ${selected ? 'is-selected' : ''} ${
+                          !dev.available ? 'is-unavailable' : ''
+                        }`}
+                        disabled={!dev.available || Boolean(transferringDeviceId)}
+                        onClick={() => {
+                          void transferPlayback(dev.id);
+                          setShowDevicesInSheet(false);
+                        }}
+                      >
+                        <DevicesIcon size={16} />
+                        <span className="device-option__name">
+                          {busy ? `Connecting to ${dev.name}…` : dev.name}
+                        </span>
+                        <span className="device-option__badge">
+                          {!dev.available
+                            ? 'Offline'
+                            : dev.type === 'sonos'
+                              ? 'Sonos'
+                              : dev.type === 'cast'
+                                ? 'Cast'
+                                : 'Local'}
+                        </span>
+                      </button>
+                    );
+                  })}
+                  {devices.length === 1 && (
+                    <p className="device-popover__empty">
+                      No Sonos or Cast speakers found yet. Tap Scan to search your Wi-Fi.
+                    </p>
+                  )}
+                </div>
+              </div>
+            </div>
+          ) : showQueueInSheet ? (
             <div className="mobile-np-sheet__queue">
               <div className="queue-section">
                 <h4 className="queue-section__title">Now playing</h4>
                 <div className="queue-row is-current">
                   <CoverArt
+                    variant={currentTrack.isLocalFile ? 'local' : 'default'}
+                    imageUrl={currentTrack.coverUrl}
                     color={currentTrack.color}
                     secondaryColor={currentTrack.secondaryColor}
                     seed={currentTrack.bpm}
@@ -286,6 +358,8 @@ export const MobileChrome: React.FC = () => {
                           }}
                         >
                           <CoverArt
+                            variant={trk.isLocalFile ? 'local' : 'default'}
+                            imageUrl={trk.coverUrl}
                             color={trk.color}
                             secondaryColor={trk.secondaryColor}
                             seed={trk.bpm}
@@ -324,6 +398,8 @@ export const MobileChrome: React.FC = () => {
                         onClick={() => playTrack(trk.id)}
                       >
                         <CoverArt
+                          variant={trk.isLocalFile ? 'local' : 'default'}
+                          imageUrl={trk.coverUrl}
                           color={trk.color}
                           secondaryColor={trk.secondaryColor}
                           seed={trk.bpm}
@@ -361,7 +437,7 @@ export const MobileChrome: React.FC = () => {
                   <button
                     type="button"
                     onClick={() => {
-                      setMobilePlayerOpen(false);
+                      setShowQueueInSheet(false);
                       navigate(`/artist/${currentTrack.artistId}`);
                     }}
                   >
@@ -392,9 +468,9 @@ export const MobileChrome: React.FC = () => {
               <input
                 type="range"
                 min={0}
-                max={currentTrack.durationSec}
+                max={durationSec || 1}
                 step={0.25}
-                value={Math.min(progressSec, currentTrack.durationSec)}
+                value={Math.min(progressSec, durationSec)}
                 onChange={(e) => seekTo(Number(e.target.value))}
                 className="encore-slider__input"
                 aria-label="Seek track"
@@ -402,7 +478,7 @@ export const MobileChrome: React.FC = () => {
             </div>
             <div className="mobile-np-sheet__times">
               <span>{formatDuration(progressSec)}</span>
-              <span>{formatDuration(currentTrack.durationSec)}</span>
+              <span>{formatDuration(durationSec)}</span>
             </div>
           </div>
 
@@ -454,25 +530,62 @@ export const MobileChrome: React.FC = () => {
           </div>
 
           <div className="mobile-np-sheet__bottom">
-            <span className="mobile-np-sheet__device">
-              <DevicesIcon size={15} className="text-accent" />
-              <span>{activeDevice.split('(')[0].trim()}</span>
-            </span>
+            <button
+              type="button"
+              className="mobile-np-sheet__icon"
+              onClick={() => {
+                setOptionsMenuOpen(false);
+                setShowQueueInSheet(false);
+                setShowDevicesInSheet(false);
+                navigate('/lyrics');
+              }}
+              aria-label="Lyrics"
+              title="Lyrics"
+            >
+              <LyricsMicIcon size={20} />
+            </button>
 
             <button
               type="button"
-              className="pill-action-btn"
+              className={`mobile-np-sheet__icon ${
+                activeDeviceId !== 'local' || showDevicesInSheet ? 'text-accent' : ''
+              }`}
               onClick={() => {
-                setMobilePlayerOpen(false);
-                navigate('/lyrics');
+                setOptionsMenuOpen(false);
+                setShowQueueInSheet(false);
+                const next = !showDevicesInSheet;
+                setShowDevicesInSheet(next);
+                if (next) void refreshDevices(false);
               }}
+              aria-label={`Choose Device (${activeDevice})`}
+              title={`Choose Device (${activeDevice})`}
             >
-              <LyricsMicIcon size={14} />
-              <span>Lyrics</span>
+              <DevicesIcon size={20} />
+            </button>
+
+            <button
+              type="button"
+              className={`mobile-np-sheet__icon ${showQueueInSheet ? 'text-accent' : ''}`}
+              onClick={() => {
+                setOptionsMenuOpen(false);
+                setShowDevicesInSheet(false);
+                setShowQueueInSheet((v) => !v);
+              }}
+              aria-label="Toggle Queue"
+              title="Queue"
+            >
+              <QueueIcon size={20} />
             </button>
           </div>
         </div>
       )}
+      <TrackOptionsSheet
+        track={optionsMenuOpen && currentTrack ? currentTrack : null}
+        onClose={() => setOptionsMenuOpen(false)}
+        onNavigateAway={() => {
+          setShowQueueInSheet(false);
+        }}
+      />
     </>
   );
 };

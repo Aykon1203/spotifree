@@ -1,6 +1,12 @@
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { SpotiFreeAudioEngine } from '../audio/audioEngine';
-import { ALBUMS, ARTISTS, CURATED_PLAYLISTS, TRACKS } from '../data/catalog';
+import {
+  EQ_BANDS,
+  EQ_PRESETS,
+  type EqPresetId,
+  clampEqGain,
+  getPresetGains,
+} from '../audio/eqPresets';
 import { loadSavedLocalTracks, saveLocalTrackBlob } from '../storage/localAudioDb';
 import {
   Album,
@@ -9,11 +15,14 @@ import {
   LibrarySort,
   LibraryViewMode,
   NasStatus,
+  PlaybackDevice,
   Playlist,
   RepeatMode,
   RightPanelTab,
   Track,
+  TrackLyricsState,
 } from '../types';
+import { parseLrc, splitPlainLyrics } from './lyricsLogic';
 import {
   buildPlaybackOrder,
   computeNextTrackOutcome,
@@ -30,6 +39,39 @@ export {
   searchCatalog,
 };
 
+function slugify(value: string): string {
+  return (
+    value
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, '-')
+      .replace(/^-+|-+$/g, '') || 'unknown'
+  );
+}
+
+function isLegacyMockId(id: string): boolean {
+  return (
+    id.startsWith('trk-') ||
+    id.startsWith('art-') ||
+    id.startsWith('alb-') ||
+    id === 'pl-discover-weekly' ||
+    id === 'pl-midnight-synthwave' ||
+    id === 'pl-lofi-coding' ||
+    id === 'pl-deep-house-horizon' ||
+    id === 'pl-indie-golden-hour' ||
+    id === 'pl-velvet-soul-jazz' ||
+    id === 'pl-top-global'
+  );
+}
+
+function sanitizeCustomPlaylists(playlists: Playlist[]): Playlist[] {
+  return playlists
+    .filter((pl) => !(pl.id === 'pl-custom-1' && pl.title === 'Late Night Ship & Build'))
+    .map((pl) => ({
+      ...pl,
+      trackIds: (pl.trackIds || []).filter((tid) => !isLegacyMockId(tid)),
+    }));
+}
+
 interface PersistedState {
   likedTrackIds: string[];
   customPlaylists: Playlist[];
@@ -42,11 +84,17 @@ interface PersistedState {
   isMuted: boolean;
   shuffle: boolean;
   repeatMode: RepeatMode;
+  eqEnabled?: boolean;
+  eqPreset?: EqPresetId;
+  eqBands?: number[];
   leftSidebarCollapsed: boolean;
   leftSidebarWidth: number;
   rightSidebarOpen: boolean;
   rightSidebarTab: RightPanelTab;
   currentTrackId: string;
+  userQueue?: string[];
+  contextTrackIds?: string[];
+  playbackOrder?: string[];
   contextLabel: string;
   contextPath: string;
   activeDevice: string;
@@ -55,45 +103,31 @@ interface PersistedState {
 const STORAGE_KEY = 'spotifree_xpui_state_v1';
 
 const DEFAULT_PERSISTED: PersistedState = {
-  likedTrackIds: ['trk-01', 'trk-04', 'trk-07', 'trk-10', 'trk-13', 'trk-19', 'trk-22'],
-  customPlaylists: [
-    {
-      id: 'pl-custom-1',
-      title: 'Late Night Ship & Build',
-      description: 'Custom mix for reverse-engineering sessions and midnight deploys.',
-      owner: 'You',
-      isCustom: true,
-      pinned: true,
-      color: '#1db954',
-      secondaryColor: '#0c2918',
-      patternSeed: 204,
-      followersCount: 1,
-      trackIds: ['trk-01', 'trk-22', 'trk-04', 'trk-10', 'trk-19'],
-    },
-  ],
-  savedPlaylistIds: [
-    'pl-discover-weekly',
-    'pl-midnight-synthwave',
-    'pl-lofi-coding',
-    'pl-deep-house-horizon',
-    'pl-indie-golden-hour',
-  ],
-  savedAlbumIds: ['alb-chrome-horizon', 'alb-rainy-kissaten', 'alb-voltage-mirage'],
-  followedArtistIds: ['art-neon-harbor', 'art-kaori-mori', 'art-glass-arcade', 'art-velvet-transit'],
-  recentSearches: ['Synthwave', 'Kaori Mori', 'Midnight Overpass', 'Deep House'],
-  recentlyPlayedIds: ['trk-01', 'trk-04', 'trk-07', 'trk-22', 'trk-10', 'trk-19'],
+  likedTrackIds: [],
+  customPlaylists: [],
+  savedPlaylistIds: [],
+  savedAlbumIds: [],
+  followedArtistIds: [],
+  recentSearches: [],
+  recentlyPlayedIds: [],
   volume: 0.78,
   isMuted: false,
   shuffle: false,
   repeatMode: 'off',
+  eqEnabled: false,
+  eqPreset: 'flat',
+  eqBands: [0, 0, 0, 0, 0],
   leftSidebarCollapsed: false,
   leftSidebarWidth: 300,
   rightSidebarOpen: true,
   rightSidebarTab: 'npv',
-  currentTrackId: 'trk-01',
-  contextLabel: 'Discover Weekly',
-  contextPath: '/playlist/pl-discover-weekly',
-  activeDevice: 'This Web Browser (SpotiFree Web Audio)',
+  currentTrackId: '',
+  userQueue: [],
+  contextTrackIds: [],
+  playbackOrder: [],
+  contextLabel: 'Your Library',
+  contextPath: '/collection/local-files',
+  activeDevice: 'This Web Browser (SpotiFree Audio)',
 };
 
 function loadPersistedState(): PersistedState {
@@ -102,7 +136,31 @@ function loadPersistedState(): PersistedState {
     const raw = window.localStorage.getItem(STORAGE_KEY);
     if (!raw) return DEFAULT_PERSISTED;
     const parsed = JSON.parse(raw) as Partial<PersistedState>;
-    return { ...DEFAULT_PERSISTED, ...parsed };
+    const merged: PersistedState = { ...DEFAULT_PERSISTED, ...parsed };
+    const safeTab: RightPanelTab = merged.rightSidebarTab === 'queue' ? 'queue' : 'npv';
+    return {
+      ...merged,
+      rightSidebarTab: safeTab,
+      likedTrackIds: (merged.likedTrackIds || []).filter((id) => !isLegacyMockId(id)),
+      customPlaylists: sanitizeCustomPlaylists(merged.customPlaylists || []),
+      savedPlaylistIds: (merged.savedPlaylistIds || []).filter((id) => !isLegacyMockId(id)),
+      savedAlbumIds: (merged.savedAlbumIds || []).filter((id) => !isLegacyMockId(id)),
+      followedArtistIds: (merged.followedArtistIds || []).filter((id) => !isLegacyMockId(id)),
+      recentlyPlayedIds: (merged.recentlyPlayedIds || []).filter((id) => !isLegacyMockId(id)),
+      recentSearches: (merged.recentSearches || []).filter(
+        (q) => !['Synthwave', 'Kaori Mori', 'Midnight Overpass', 'Deep House'].includes(q),
+      ),
+      currentTrackId: isLegacyMockId(merged.currentTrackId || '') ? '' : merged.currentTrackId || '',
+      userQueue: (merged.userQueue || []).filter((id) => !isLegacyMockId(id)),
+      contextTrackIds: (merged.contextTrackIds || []).filter((id) => !isLegacyMockId(id)),
+      playbackOrder: (merged.playbackOrder || []).filter((id) => !isLegacyMockId(id)),
+      contextPath:
+        merged.contextPath && merged.contextPath.includes('pl-discover-weekly')
+          ? '/collection/local-files'
+          : merged.contextPath || '/collection/local-files',
+      contextLabel:
+        merged.contextLabel === 'Discover Weekly' ? 'Your Library' : merged.contextLabel || 'Your Library',
+    };
   } catch {
     return DEFAULT_PERSISTED;
   }
@@ -135,7 +193,9 @@ export interface SpotiFreeContextValue {
   importLocalFiles: (files: FileList | File[]) => Promise<void>;
 
   // Playback
-  currentTrack: Track;
+  currentTrack: Track | null;
+  currentTrackLyrics: TrackLyricsState;
+  refreshCurrentTrackLyrics: () => void;
   isPlaying: boolean;
   progressSec: number;
   volume: number;
@@ -148,7 +208,13 @@ export interface SpotiFreeContextValue {
   userQueue: string[];
   upcomingContextIds: string[];
   recentlyPlayedIds: string[];
+  devices: PlaybackDevice[];
+  activeDeviceId: string;
   activeDevice: string;
+  devicesRefreshing: boolean;
+  transferringDeviceId: string | null;
+  refreshDevices: (forceScan?: boolean) => Promise<void>;
+  transferPlayback: (targetId: string) => Promise<void>;
   setActiveDevice: (device: string) => void;
   playTrack: (trackId: string, contextIds?: string[], contextLabel?: string, contextPath?: string) => void;
   togglePlayPause: () => void;
@@ -160,25 +226,44 @@ export interface SpotiFreeContextValue {
   toggleShuffle: () => void;
   cycleRepeatMode: () => void;
   addToQueue: (trackId: string) => void;
+  addTracksToQueue: (trackIds: string[]) => void;
   removeFromQueue: (queueIndex: number) => void;
   clearQueue: () => void;
   sampleSpectrum: (target: Uint8Array<ArrayBuffer>) => boolean;
+
+  // Equalizer
+  eqEnabled: boolean;
+  eqPreset: EqPresetId;
+  eqBands: number[];
+  eqModalOpen: boolean;
+  setEqModalOpen: (open: boolean) => void;
+  setEqEnabled: (enabled: boolean) => void;
+  selectEqPreset: (preset: EqPresetId) => void;
+  setEqBandGain: (bandIndex: number, gainDb: number) => void;
+  resetEq: () => void;
 
   // Library & Playlists
   likedTrackIds: string[];
   isTrackLiked: (trackId: string) => boolean;
   toggleLikeTrack: (trackId: string) => void;
+  setTracksLiked: (trackIds: string[], liked: boolean) => void;
   savedPlaylistIds: string[];
   toggleSavePlaylist: (playlistId: string) => void;
   savedAlbumIds: string[];
   toggleSaveAlbum: (albumId: string) => void;
   followedArtistIds: string[];
   toggleFollowArtist: (artistId: string) => void;
-  createCustomPlaylist: (seedTrackId?: string) => Playlist;
-  updateCustomPlaylist: (id: string, patch: { title: string; description: string; color: string }) => void;
+  createCustomPlaylist: (seedTrackIds?: string | string[]) => Playlist;
+  updateCustomPlaylist: (
+    id: string,
+    patch: { title: string; description: string; color: string; coverUrl?: string | null },
+  ) => void;
+  uploadPlaylistCover: (playlistId: string, file: File) => Promise<string | null>;
   deleteCustomPlaylist: (id: string) => void;
   addTrackToPlaylist: (playlistId: string, trackId: string) => void;
+  addTracksToPlaylist: (playlistId: string, trackIds: string[]) => void;
   removeTrackFromPlaylist: (playlistId: string, trackId: string) => void;
+  removeTracksFromPlaylist: (playlistId: string, trackIds: string[]) => void;
   togglePinPlaylist: (playlistId: string) => void;
 
   // Recent searches
@@ -207,6 +292,8 @@ export interface SpotiFreeContextValue {
   // Modals, Mobile Sheet, PWA Install & Toasts
   editingPlaylistId: string | null;
   setEditingPlaylistId: (id: string | null) => void;
+  deletingPlaylistId: string | null;
+  setDeletingPlaylistId: (id: string | null) => void;
   shortcutsModalOpen: boolean;
   setShortcutsModalOpen: (open: boolean) => void;
   mobilePlayerOpen: boolean;
@@ -243,18 +330,75 @@ export const SpotiFreeProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     currentPath.startsWith('/search/') ? decodeURIComponent(currentPath.slice('/search/'.length)) : '',
   );
 
-  // Local & Raspberry Pi NAS audio tracks
+  // Real local & Raspberry Pi NAS audio tracks only (no mock catalog!)
   const [deviceLocalTracks, setDeviceLocalTracks] = useState<Track[]>([]);
   const [nasTracks, setNasTracks] = useState<Track[]>([]);
   const [nasStatus, setNasStatus] = useState<NasStatus | null>(null);
   const [nasSyncing, setNasSyncing] = useState<boolean>(false);
+  const [nasBootDone, setNasBootDone] = useState<boolean>(false);
   const nasHydratedRef = useRef<boolean>(false);
 
   const localTracks = useMemo(
     () => (nasStatus?.enabled ? [...nasTracks, ...deviceLocalTracks] : deviceLocalTracks),
     [nasStatus?.enabled, nasTracks, deviceLocalTracks],
   );
-  const allTracks = useMemo(() => [...localTracks, ...TRACKS], [localTracks]);
+  const allTracks = localTracks;
+
+  // Dynamically derive real Artists & Albums from the user's tracks
+  const artists = useMemo<Artist[]>(() => {
+    const byId = new Map<string, Artist>();
+    for (const t of allTracks) {
+      if (!byId.has(t.artistId)) {
+        byId.set(t.artistId, {
+          id: t.artistId,
+          name: t.artistName,
+          verified: false,
+          monthlyListeners: 0,
+          followers: 0,
+          bio: '',
+          topCity: '',
+          color: t.color,
+          secondaryColor: t.secondaryColor,
+          coverUrl: t.coverUrl,
+          genres: t.genre ? [t.genre] : [],
+        });
+      } else {
+        const existing = byId.get(t.artistId)!;
+        if (!existing.coverUrl && t.coverUrl) {
+          existing.coverUrl = t.coverUrl;
+        }
+      }
+    }
+    return Array.from(byId.values()).sort((a, b) => a.name.localeCompare(b.name));
+  }, [allTracks]);
+
+  const albums = useMemo<Album[]>(() => {
+    const byId = new Map<string, Album>();
+    allTracks.forEach((t, idx) => {
+      const existing = byId.get(t.albumId);
+      if (!existing) {
+        byId.set(t.albumId, {
+          id: t.albumId,
+          title: t.albumTitle,
+          artistId: t.artistId,
+          artistName: t.artistName,
+          year: Number(t.addedAt.slice(0, 4)) || new Date().getFullYear(),
+          type: 'Album',
+          color: t.color,
+          secondaryColor: t.secondaryColor,
+          coverUrl: t.coverUrl,
+          patternSeed: 20 + idx * 7,
+          trackIds: [t.id],
+        });
+      } else {
+        existing.trackIds.push(t.id);
+        if (!existing.coverUrl && t.coverUrl) {
+          existing.coverUrl = t.coverUrl;
+        }
+      }
+    });
+    return Array.from(byId.values()).sort((a, b) => a.title.localeCompare(b.title));
+  }, [allTracks]);
 
   // Persisted library & player states
   const [likedTrackIds, setLikedTrackIds] = useState<string[]>(initial.likedTrackIds);
@@ -266,13 +410,9 @@ export const SpotiFreeProvider: React.FC<{ children: React.ReactNode }> = ({ chi
   const [recentlyPlayedIds, setRecentlyPlayedIds] = useState<string[]>(initial.recentlyPlayedIds);
 
   const [currentTrackId, setCurrentTrackId] = useState<string>(initial.currentTrackId);
-  const [contextTrackIds, setContextTrackIds] = useState<string[]>(
-    CURATED_PLAYLISTS[0].trackIds,
-  );
-  const [playbackOrder, setPlaybackOrder] = useState<string[]>(() =>
-    buildPlaybackOrder(CURATED_PLAYLISTS[0].trackIds, initial.currentTrackId, initial.shuffle),
-  );
-  const [userQueue, setUserQueue] = useState<string[]>([]);
+  const [contextTrackIds, setContextTrackIds] = useState<string[]>(initial.contextTrackIds || []);
+  const [playbackOrder, setPlaybackOrder] = useState<string[]>(initial.playbackOrder || []);
+  const [userQueue, setUserQueue] = useState<string[]>(initial.userQueue || []);
   const [contextLabel, setContextLabel] = useState<string>(initial.contextLabel);
   const [contextPath, setContextPath] = useState<string>(initial.contextPath);
 
@@ -282,7 +422,29 @@ export const SpotiFreeProvider: React.FC<{ children: React.ReactNode }> = ({ chi
   const [isMuted, setIsMuted] = useState<boolean>(initial.isMuted);
   const [shuffle, setShuffle] = useState<boolean>(initial.shuffle);
   const [repeatMode, setRepeatMode] = useState<RepeatMode>(initial.repeatMode);
-  const [activeDevice, setActiveDeviceState] = useState<string>(initial.activeDevice);
+  const [eqEnabled, setEqEnabledState] = useState<boolean>(Boolean(initial.eqEnabled));
+  const [eqPreset, setEqPreset] = useState<EqPresetId>(initial.eqPreset || 'flat');
+  const [eqBands, setEqBands] = useState<number[]>(() =>
+    Array.isArray(initial.eqBands) && initial.eqBands.length === EQ_BANDS.length
+      ? initial.eqBands.map((v) => clampEqGain(Number(v)))
+      : [0, 0, 0, 0, 0],
+  );
+  const [eqModalOpen, setEqModalOpenState] = useState<boolean>(false);
+  const eqModalOpenRef = useRef<boolean>(false);
+  eqModalOpenRef.current = eqModalOpen;
+  const [devices, setDevices] = useState<PlaybackDevice[]>([
+    { id: 'local', name: 'This phone', type: 'local', available: true },
+  ]);
+  const [activeDeviceId, setActiveDeviceId] = useState<string>('local');
+  const [devicesRefreshing, setDevicesRefreshing] = useState<boolean>(false);
+  const [transferringDeviceId, setTransferringDeviceId] = useState<string | null>(null);
+  const remoteVolumeTimerRef = useRef<number | null>(null);
+  const lastRemoteTickRef = useRef<number>(0);
+
+  const activeDevice = useMemo(() => {
+    const match = devices.find((d) => d.id === activeDeviceId);
+    return match ? match.name : 'This phone';
+  }, [devices, activeDeviceId]);
 
   // Panels & UI preferences
   const [leftSidebarCollapsed, setLeftSidebarCollapsed] = useState<boolean>(initial.leftSidebarCollapsed);
@@ -294,8 +456,16 @@ export const SpotiFreeProvider: React.FC<{ children: React.ReactNode }> = ({ chi
   const [rightSidebarTab, setRightSidebarTab] = useState<RightPanelTab>(initial.rightSidebarTab);
 
   const [editingPlaylistId, setEditingPlaylistId] = useState<string | null>(null);
+  const [deletingPlaylistId, setDeletingPlaylistId] = useState<string | null>(null);
   const [shortcutsModalOpen, setShortcutsModalOpen] = useState<boolean>(false);
-  const [mobilePlayerOpen, setMobilePlayerOpen] = useState<boolean>(false);
+  const [mobilePlayerOpen, setMobilePlayerOpenState] = useState<boolean>(false);
+  const mobilePlayerOpenRef = useRef<boolean>(false);
+  const historyRef = useRef<string[]>(history);
+  const historyIdxRef = useRef<number>(historyIdx);
+  const skipNextOverlayPopRef = useRef<boolean>(false);
+  historyRef.current = history;
+  historyIdxRef.current = historyIdx;
+  mobilePlayerOpenRef.current = mobilePlayerOpen;
   const [installModalOpen, setInstallModalOpen] = useState<boolean>(false);
   const [deferredInstallPrompt, setDeferredInstallPrompt] =
     useState<BeforeInstallPromptEvent | null>(null);
@@ -308,6 +478,15 @@ export const SpotiFreeProvider: React.FC<{ children: React.ReactNode }> = ({ chi
   });
   const [toastMessage, setToastMessage] = useState<string | null>(null);
   const toastTimerRef = useRef<number | null>(null);
+
+  const lyricsCacheRef = useRef<Map<string, TrackLyricsState>>(new Map());
+  const [lyricsReloadNonce, setLyricsReloadNonce] = useState<number>(0);
+  const [currentTrackLyrics, setCurrentTrackLyrics] = useState<TrackLyricsState>({
+    status: 'idle',
+    syncedLines: [],
+    plainLines: [],
+    source: 'none',
+  });
 
   const engineRef = useRef<SpotiFreeAudioEngine | null>(null);
   if (!engineRef.current) {
@@ -324,24 +503,49 @@ export const SpotiFreeProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     }, 2600);
   }, []);
 
-  const allPlaylists = useMemo(
-    () => [...customPlaylists, ...CURATED_PLAYLISTS],
-    [customPlaylists],
-  );
+  const allPlaylists = customPlaylists;
 
   const trackMap = useMemo(() => new Map(allTracks.map((t) => [t.id, t])), [allTracks]);
-  const artistMap = useMemo(() => new Map(ARTISTS.map((a) => [a.id, a])), []);
-  const albumMap = useMemo(() => new Map(ALBUMS.map((a) => [a.id, a])), []);
+  const artistMap = useMemo(() => new Map(artists.map((a) => [a.id, a])), [artists]);
+  const albumMap = useMemo(() => new Map(albums.map((a) => [a.id, a])), [albums]);
   const playlistMap = useMemo(() => new Map(allPlaylists.map((p) => [p.id, p])), [allPlaylists]);
 
-  const currentTrack = useMemo(
-    () => trackMap.get(currentTrackId) || allTracks[0],
+  const currentTrack = useMemo<Track | null>(
+    () => (currentTrackId ? trackMap.get(currentTrackId) : undefined) || allTracks[0] || null,
     [trackMap, currentTrackId, allTracks],
   );
 
+  // Reconcile persisted per-device queue & context once NAS & local tracks finish loading
+  useEffect(() => {
+    if (!nasBootDone || allTracks.length === 0) return;
+
+    setUserQueue((prev) => {
+      const next = prev.filter((id) => trackMap.has(id));
+      return next.length === prev.length ? prev : next;
+    });
+
+    setContextTrackIds((prev) => {
+      const valid = prev.filter((id) => trackMap.has(id));
+      if (valid.length > 0) {
+        return valid.length === prev.length ? prev : valid;
+      }
+      return allTracks.map((t) => t.id);
+    });
+
+    setPlaybackOrder((prev) => {
+      const valid = prev.filter((id) => trackMap.has(id));
+      if (valid.length > 0) {
+        return valid.length === prev.length ? prev : valid;
+      }
+      const ids = allTracks.map((t) => t.id);
+      const headId = currentTrack ? currentTrack.id : ids[0];
+      return buildPlaybackOrder(ids, headId, shuffle);
+    });
+  }, [nasBootDone, allTracks, trackMap, currentTrack, shuffle]);
+
   const effectiveVolume = isMuted ? 0 : volume;
 
-  // Persist to localStorage
+  // Persist per-device state (including queue & playback order) to localStorage
   useEffect(() => {
     if (typeof window === 'undefined') return;
     const payload: PersistedState = {
@@ -356,11 +560,17 @@ export const SpotiFreeProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       isMuted,
       shuffle,
       repeatMode,
+      eqEnabled,
+      eqPreset,
+      eqBands,
       leftSidebarCollapsed,
       leftSidebarWidth,
       rightSidebarOpen,
       rightSidebarTab,
-      currentTrackId: currentTrack.id,
+      currentTrackId: currentTrack?.id || currentTrackId || '',
+      userQueue,
+      contextTrackIds,
+      playbackOrder,
       contextLabel,
       contextPath,
       activeDevice,
@@ -382,69 +592,390 @@ export const SpotiFreeProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     isMuted,
     shuffle,
     repeatMode,
+    eqEnabled,
+    eqPreset,
+    eqBands,
     leftSidebarCollapsed,
     leftSidebarWidth,
     rightSidebarOpen,
     rightSidebarTab,
-    currentTrack.id,
+    currentTrack?.id,
+    currentTrackId,
+    userQueue,
+    contextTrackIds,
+    playbackOrder,
     contextLabel,
     contextPath,
     activeDevice,
   ]);
 
-  // Sync URL hash
+  // Initialize browser History API stack & listen to Android / browser Back & Forward (popstate)
   useEffect(() => {
     if (typeof window === 'undefined') return;
-    const targetHash = `#${currentPath}`;
-    if (window.location.hash !== targetHash) {
-      window.history.replaceState(null, '', targetHash);
+    const startPath = historyRef.current[historyIdxRef.current] || '/';
+    window.history.replaceState(
+      { sfType: 'route', idx: historyIdxRef.current, path: startPath },
+      '',
+      `#${startPath}`,
+    );
+
+    const onPopState = (e: PopStateEvent) => {
+      if (skipNextOverlayPopRef.current) {
+        skipNextOverlayPopRef.current = false;
+        return;
+      }
+
+      setEditingPlaylistId(null);
+      setDeletingPlaylistId(null);
+      setShortcutsModalOpen(false);
+      setInstallModalOpen(false);
+      setEqModalOpenState(false);
+
+      const st = e.state as
+        | { sfType?: string; overlay?: string; idx?: number; path?: string }
+        | null;
+
+      if (st?.sfType === 'overlay') {
+        if (st.overlay === 'eq-modal') {
+          setEqModalOpenState(true);
+        } else {
+          setMobilePlayerOpenState(st.overlay === 'mobile-player');
+        }
+        if (typeof st.idx === 'number' && st.idx >= 0 && st.idx < historyRef.current.length) {
+          setHistoryIdx(st.idx);
+        }
+        return;
+      }
+
+      setMobilePlayerOpenState(false);
+
+      if (st?.sfType === 'route' && typeof st.idx === 'number') {
+        if (st.idx >= 0 && st.idx < historyRef.current.length) {
+          setHistoryIdx(st.idx);
+          const target = historyRef.current[st.idx] || '/';
+          if (target.startsWith('/search/')) {
+            setSearchQueryState(decodeURIComponent(target.slice('/search/'.length)));
+          } else if (target === '/search') {
+            setSearchQueryState('');
+          }
+          return;
+        }
+        if (typeof st.path === 'string') {
+          setHistory([st.path]);
+          setHistoryIdx(0);
+          return;
+        }
+      }
+
+      const hashPath = window.location.hash.startsWith('#/')
+        ? window.location.hash.slice(1)
+        : '/';
+      const foundIdx = historyRef.current.lastIndexOf(hashPath);
+      if (foundIdx >= 0) {
+        setHistoryIdx(foundIdx);
+      } else {
+        setHistory((prev) => [...prev.slice(0, historyIdxRef.current + 1), hashPath]);
+        setHistoryIdx(historyIdxRef.current + 1);
+      }
+    };
+
+    window.addEventListener('popstate', onPopState);
+    return () => window.removeEventListener('popstate', onPopState);
+  }, []);
+
+  const setEqModalOpen = useCallback((open: boolean) => {
+    if (typeof window === 'undefined') {
+      setEqModalOpenState(open);
+      return;
     }
-  }, [currentPath]);
+    if (open) {
+      if (!eqModalOpenRef.current) {
+        setEqModalOpenState(true);
+        const curPath = historyRef.current[historyIdxRef.current] || '/';
+        const nextState = {
+          sfType: 'overlay',
+          overlay: 'eq-modal',
+          idx: historyIdxRef.current,
+          path: curPath,
+        };
+        const st = window.history.state as { sfType?: string; overlay?: string } | null;
+        if (st?.sfType === 'overlay' && st?.overlay === 'track-sheet') {
+          window.history.replaceState(nextState, '', `#${curPath}`);
+        } else {
+          window.history.pushState(nextState, '', `#${curPath}`);
+        }
+      }
+    } else {
+      setEqModalOpenState(false);
+      const st = window.history.state as { sfType?: string; overlay?: string } | null;
+      if (st?.sfType === 'overlay' && st?.overlay === 'eq-modal') {
+        skipNextOverlayPopRef.current = true;
+        window.history.back();
+      }
+    }
+  }, []);
+
+  const setMobilePlayerOpen = useCallback((open: boolean) => {
+    if (typeof window === 'undefined') {
+      setMobilePlayerOpenState(open);
+      return;
+    }
+    if (open) {
+      if (!mobilePlayerOpenRef.current) {
+        setMobilePlayerOpenState(true);
+        const curPath = historyRef.current[historyIdxRef.current] || '/';
+        window.history.pushState(
+          {
+            sfType: 'overlay',
+            overlay: 'mobile-player',
+            idx: historyIdxRef.current,
+            path: curPath,
+          },
+          '',
+          `#${curPath}`,
+        );
+      }
+    } else {
+      setMobilePlayerOpenState(false);
+      const st = window.history.state as { sfType?: string; overlay?: string } | null;
+      if (st?.sfType === 'overlay' && st?.overlay === 'mobile-player') {
+        skipNextOverlayPopRef.current = true;
+        window.history.back();
+      }
+    }
+  }, []);
 
   const navigate = useCallback(
     (path: string) => {
-      if (path === currentPath) return;
-      setHistory((prev) => {
-        const sliced = prev.slice(0, historyIdx + 1);
-        return [...sliced, path];
-      });
-      setHistoryIdx((idx) => idx + 1);
-      if (!path.startsWith('/search')) {
-        // Preserve search query in background unless navigating specifically to /search
+      const curPath = historyRef.current[historyIdxRef.current] || '/';
+      if (path === curPath) {
+        if (mobilePlayerOpenRef.current) {
+          setMobilePlayerOpen(false);
+        }
+        return;
+      }
+
+      const nextIdx = historyIdxRef.current + 1;
+      const nextHistory = [...historyRef.current.slice(0, nextIdx), path];
+      historyRef.current = nextHistory;
+      historyIdxRef.current = nextIdx;
+      setHistory(nextHistory);
+      setHistoryIdx(nextIdx);
+      setMobilePlayerOpenState(false);
+
+      if (typeof window !== 'undefined') {
+        const st = window.history.state as { sfType?: string } | null;
+        if (st?.sfType === 'overlay') {
+          window.history.replaceState({ sfType: 'route', idx: nextIdx, path }, '', `#${path}`);
+        } else {
+          window.history.pushState({ sfType: 'route', idx: nextIdx, path }, '', `#${path}`);
+        }
       }
     },
-    [currentPath, historyIdx],
+    [setMobilePlayerOpen],
   );
 
   const goBack = useCallback(() => {
-    setHistoryIdx((idx) => Math.max(0, idx - 1));
+    if (historyIdxRef.current <= 0) return;
+    if (typeof window !== 'undefined') {
+      window.history.back();
+    } else {
+      setHistoryIdx((idx) => Math.max(0, idx - 1));
+    }
   }, []);
 
   const goForward = useCallback(() => {
-    setHistoryIdx((idx) => Math.min(history.length - 1, idx + 1));
-  }, [history.length]);
+    if (historyIdxRef.current >= historyRef.current.length - 1) return;
+    if (typeof window !== 'undefined') {
+      window.history.forward();
+    } else {
+      setHistoryIdx((idx) => Math.min(historyRef.current.length - 1, idx + 1));
+    }
+  }, []);
 
   const setSearchQuery = useCallback(
     (q: string) => {
       setSearchQueryState(q);
       const target = q.trim() ? `/search/${encodeURIComponent(q)}` : '/search';
-      if (currentPath.startsWith('/search')) {
-        setHistory((prev) => {
-          const copy = [...prev];
-          copy[historyIdx] = target;
-          return copy;
-        });
+      const curPath = historyRef.current[historyIdxRef.current] || '/';
+      if (curPath.startsWith('/search')) {
+        const idx = historyIdxRef.current;
+        const copy = [...historyRef.current];
+        copy[idx] = target;
+        historyRef.current = copy;
+        setHistory(copy);
+        if (typeof window !== 'undefined') {
+          window.history.replaceState({ sfType: 'route', idx, path: target }, '', `#${target}`);
+        }
       } else {
         navigate(target);
       }
     },
-    [currentPath, historyIdx, navigate],
+    [navigate],
   );
 
-  // Sync volume to audio engine
+  // Sync volume & equalizer to local audio engine (mute local when casting to external speaker)
   useEffect(() => {
-    engineRef.current?.setVolume(effectiveVolume);
-  }, [effectiveVolume]);
+    if (activeDeviceId === 'local') {
+      engineRef.current?.setVolume(effectiveVolume);
+      return;
+    }
+    engineRef.current?.setVolume(0);
+    if (remoteVolumeTimerRef.current !== null) {
+      window.clearTimeout(remoteVolumeTimerRef.current);
+    }
+    remoteVolumeTimerRef.current = window.setTimeout(() => {
+      void fetch('/api/playback/control', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          targetId: activeDeviceId,
+          action: 'volume',
+          value: effectiveVolume,
+        }),
+      })
+        .then(async (res) => {
+          if (!res.ok) {
+            const data = (await res.json().catch(() => ({}))) as { error?: string };
+            showToast(data.error || 'Could not adjust speaker volume');
+          }
+        })
+        .catch(() => {
+          showToast('Speaker unreachable');
+        });
+    }, 120);
+    return () => {
+      if (remoteVolumeTimerRef.current !== null) {
+        window.clearTimeout(remoteVolumeTimerRef.current);
+      }
+    };
+  }, [effectiveVolume, activeDeviceId, showToast]);
+
+  const refreshDevices = useCallback(async (forceScan = false) => {
+    setDevicesRefreshing(true);
+    try {
+      const url = forceScan ? '/api/devices?refresh=1' : '/api/devices';
+      const res = await fetch(url, { cache: 'no-store' });
+      if (!res.ok) return;
+      const data = (await res.json()) as {
+        devices?: PlaybackDevice[];
+        activeDeviceId?: string;
+      };
+      if (Array.isArray(data.devices) && data.devices.length > 0) {
+        setDevices(data.devices);
+      }
+      if (forceScan) {
+        window.setTimeout(() => {
+          void fetch('/api/devices', { cache: 'no-store' })
+            .then((r) => (r.ok ? r.json() : null))
+            .then((next: { devices?: PlaybackDevice[] } | null) => {
+              if (next && Array.isArray(next.devices) && next.devices.length > 0) {
+                setDevices(next.devices);
+              }
+            })
+            .catch(() => {});
+        }, 4200);
+      }
+    } catch {
+      // Static mode without Pi backend; keep local device only
+    } finally {
+      setDevicesRefreshing(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    void refreshDevices(false);
+  }, [refreshDevices]);
+
+  const sendRemoteTransfer = useCallback(
+    async (targetId: string, trackId: string, positionSec: number): Promise<boolean> => {
+      try {
+        const res = await fetch('/api/playback/transfer', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ targetId, trackId, positionSec }),
+        });
+        const data = (await res.json().catch(() => ({}))) as { ok?: boolean; error?: string };
+        if (!res.ok) {
+          showToast(data.error || 'Could not transfer playback to speaker');
+          return false;
+        }
+        return true;
+      } catch {
+        showToast('Could not reach SpotiFree server for device transfer');
+        return false;
+      }
+    },
+    [showToast],
+  );
+
+  const sendRemoteControl = useCallback(
+    async (
+      targetId: string,
+      action: 'play' | 'pause' | 'seek' | 'next' | 'prev' | 'volume',
+      value?: number,
+    ): Promise<boolean> => {
+      try {
+        const res = await fetch('/api/playback/control', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ targetId, action, value }),
+        });
+        const data = (await res.json().catch(() => ({}))) as { ok?: boolean; error?: string };
+        if (!res.ok) {
+          showToast(data.error || `Speaker ${action} failed`);
+          return false;
+        }
+        return true;
+      } catch {
+        showToast('Speaker is unreachable');
+        return false;
+      }
+    },
+    [showToast],
+  );
+
+  useEffect(() => {
+    engineRef.current?.setEqualizer(eqEnabled, eqBands);
+  }, [eqEnabled, eqBands]);
+
+  const setEqEnabled = useCallback(
+    (enabled: boolean) => {
+      setEqEnabledState(enabled);
+      showToast(enabled ? 'Equalizer enabled' : 'Equalizer turned off');
+    },
+    [showToast],
+  );
+
+  const selectEqPreset = useCallback(
+    (preset: EqPresetId) => {
+      if (preset === 'custom') {
+        setEqPreset('custom');
+        setEqEnabledState(true);
+        return;
+      }
+      const gains = getPresetGains(preset);
+      setEqPreset(preset);
+      setEqBands(gains);
+      setEqEnabledState(preset !== 'flat');
+      const found = EQ_PRESETS.find((p) => p.id === preset);
+      if (found) showToast(`Equalizer: ${found.label}`);
+    },
+    [showToast],
+  );
+
+  const setEqBandGain = useCallback((bandIndex: number, gainDb: number) => {
+    setEqEnabledState(true);
+    setEqPreset('custom');
+    setEqBands((prev) => prev.map((v, i) => (i === bandIndex ? clampEqGain(gainDb) : v)));
+  }, []);
+
+  const resetEq = useCallback(() => {
+    setEqPreset('flat');
+    setEqBands([0, 0, 0, 0, 0]);
+    setEqEnabledState(false);
+    showToast('Equalizer reset to Flat');
+  }, [showToast]);
 
   // Helper to convert Pi NAS JSON track record into full Track shape
   const mapNasTrack = useCallback(
@@ -463,9 +994,9 @@ export const SpotiFreeProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     }): Track => ({
       id: raw.id,
       title: raw.title,
-      artistId: 'art-neon-harbor',
+      artistId: `artist-${slugify(raw.artistName)}`,
       artistName: raw.artistName,
-      albumId: 'alb-chrome-horizon',
+      albumId: `album-${slugify(raw.albumTitle)}`,
       albumTitle: raw.albumTitle,
       durationSec: raw.durationSec || 180,
       plays: 1,
@@ -479,10 +1010,7 @@ export const SpotiFreeProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       drumStyle: 'minimal',
       chords: [[0, 4, 7]],
       melody: [0, 4, 7, 12],
-      lyrics: [
-        { timeSec: 0, text: `♪ Streaming from Raspberry Pi NAS: ${raw.fileName}` },
-        { timeSec: 8, text: '100% ad-free direct HTTP 206 audio stream from your microSD library' },
-      ],
+      lyrics: [],
       audioUrl: raw.audioUrl,
       coverUrl: raw.coverUrl,
       isLocalFile: true,
@@ -530,16 +1058,32 @@ export const SpotiFreeProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         if (active && stateRes.ok) {
           const sd = await stateRes.json();
           if (sd.exists && sd.state) {
-            if (Array.isArray(sd.state.likedTrackIds)) setLikedTrackIds(sd.state.likedTrackIds);
-            if (Array.isArray(sd.state.customPlaylists)) setCustomPlaylists(sd.state.customPlaylists);
-            if (Array.isArray(sd.state.savedPlaylistIds)) setSavedPlaylistIds(sd.state.savedPlaylistIds);
-            if (Array.isArray(sd.state.savedAlbumIds)) setSavedAlbumIds(sd.state.savedAlbumIds);
-            if (Array.isArray(sd.state.followedArtistIds)) setFollowedArtistIds(sd.state.followedArtistIds);
+            if (Array.isArray(sd.state.likedTrackIds)) {
+              setLikedTrackIds(sd.state.likedTrackIds.filter((id: string) => !isLegacyMockId(id)));
+            }
+            if (Array.isArray(sd.state.customPlaylists)) {
+              setCustomPlaylists(sanitizeCustomPlaylists(sd.state.customPlaylists));
+            }
+            if (Array.isArray(sd.state.savedPlaylistIds)) {
+              setSavedPlaylistIds(
+                sd.state.savedPlaylistIds.filter((id: string) => !isLegacyMockId(id)),
+              );
+            }
+            if (Array.isArray(sd.state.savedAlbumIds)) {
+              setSavedAlbumIds(sd.state.savedAlbumIds.filter((id: string) => !isLegacyMockId(id)));
+            }
+            if (Array.isArray(sd.state.followedArtistIds)) {
+              setFollowedArtistIds(
+                sd.state.followedArtistIds.filter((id: string) => !isLegacyMockId(id)),
+              );
+            }
           }
         }
         nasHydratedRef.current = true;
       } catch {
         // Running as pure static web app without Pi NAS backend
+      } finally {
+        if (active) setNasBootDone(true);
       }
     }
     void initNas();
@@ -635,22 +1179,27 @@ export const SpotiFreeProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     setInstallModalOpen(true);
   }, [deferredInstallPrompt]);
 
-  // Load initial track into engine without autoplay
-  useEffect(() => {
-    engineRef.current?.loadTrack(currentTrack, false);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
-
-  // Poll playback progress smoothly while playing
+  // Poll playback progress smoothly while playing (local engine or external speaker clock)
   useEffect(() => {
     if (!isPlaying) return;
+    if (activeDeviceId === 'local') {
+      const id = window.setInterval(() => {
+        if (engineRef.current) {
+          setProgressSec(engineRef.current.getCurrentTime());
+        }
+      }, 100);
+      return () => window.clearInterval(id);
+    }
+
+    lastRemoteTickRef.current = performance.now();
     const id = window.setInterval(() => {
-      if (engineRef.current) {
-        setProgressSec(engineRef.current.getCurrentTime());
-      }
-    }, 100);
+      const now = performance.now();
+      const delta = (now - lastRemoteTickRef.current) / 1000;
+      lastRemoteTickRef.current = now;
+      setProgressSec((prev) => prev + delta);
+    }, 250);
     return () => window.clearInterval(id);
-  }, [isPlaying]);
+  }, [isPlaying, activeDeviceId]);
 
   const recordPlayed = useCallback((trackId: string) => {
     setRecentlyPlayedIds((prev) => [trackId, ...prev.filter((id) => id !== trackId)].slice(0, 16));
@@ -658,6 +1207,7 @@ export const SpotiFreeProvider: React.FC<{ children: React.ReactNode }> = ({ chi
 
   const advanceTrack = useCallback(
     (autoAdvance: boolean) => {
+      if (!currentTrack) return;
       const outcome = computeNextTrackOutcome({
         currentTrackId: currentTrack.id,
         playbackOrder,
@@ -673,35 +1223,84 @@ export const SpotiFreeProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       setCurrentTrackId(next.id);
       setProgressSec(0);
       recordPlayed(next.id);
+
+      if (activeDeviceId !== 'local') {
+        engineRef.current?.pause();
+        setIsPlaying(outcome.shouldPlay);
+        if (outcome.shouldPlay) {
+          void sendRemoteTransfer(activeDeviceId, next.id, 0);
+        } else {
+          void sendRemoteControl(activeDeviceId, 'pause');
+        }
+        return;
+      }
+
       engineRef.current?.loadTrack(next, outcome.shouldPlay);
       setIsPlaying(outcome.shouldPlay);
     },
-    [currentTrack, playbackOrder, userQueue, repeatMode, trackMap, recordPlayed],
+    [
+      currentTrack,
+      playbackOrder,
+      userQueue,
+      repeatMode,
+      trackMap,
+      recordPlayed,
+      activeDeviceId,
+      sendRemoteTransfer,
+      sendRemoteControl,
+    ],
   );
+
+  // Auto-advance remote speaker when estimated playback reaches end of track
+  useEffect(() => {
+    if (
+      activeDeviceId !== 'local' &&
+      isPlaying &&
+      currentTrack &&
+      currentTrack.durationSec > 0 &&
+      progressSec >= currentTrack.durationSec
+    ) {
+      advanceTrack(true);
+    }
+  }, [activeDeviceId, isPlaying, progressSec, currentTrack, advanceTrack]);
 
   useEffect(() => {
     engineRef.current?.setOnEnded(() => {
-      advanceTrack(true);
+      if (activeDeviceId === 'local') {
+        advanceTrack(true);
+      }
     });
-  }, [advanceTrack]);
+  }, [advanceTrack, activeDeviceId]);
 
   const playTrack = useCallback(
     (trackId: string, newContextIds?: string[], newContextLabel?: string, newContextPath?: string) => {
       const target = trackMap.get(trackId);
       if (!target) return;
 
-      if (target.id === currentTrack.id && !newContextIds) {
+      if (currentTrack && target.id === currentTrack.id && !newContextIds) {
+        if (activeDeviceId !== 'local') {
+          engineRef.current?.pause();
+          const nextPlaying = !isPlaying;
+          setIsPlaying(nextPlaying);
+          void sendRemoteControl(activeDeviceId, nextPlaying ? 'play' : 'pause');
+          return;
+        }
         if (isPlaying) {
           engineRef.current?.pause();
           setIsPlaying(false);
         } else {
-          engineRef.current?.play();
+          engineRef.current?.loadTrack(target, true);
           setIsPlaying(true);
         }
         return;
       }
 
-      const baseIds = newContextIds && newContextIds.length > 0 ? newContextIds : contextTrackIds;
+      const baseIds =
+        newContextIds && newContextIds.length > 0
+          ? newContextIds
+          : contextTrackIds.length > 0
+            ? contextTrackIds
+            : allTracks.map((t) => t.id);
       setContextTrackIds(baseIds);
       setPlaybackOrder(buildPlaybackOrder(baseIds, trackId, shuffle));
       if (newContextLabel) setContextLabel(newContextLabel);
@@ -710,13 +1309,40 @@ export const SpotiFreeProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       setCurrentTrackId(target.id);
       setProgressSec(0);
       recordPlayed(target.id);
+
+      if (activeDeviceId !== 'local') {
+        engineRef.current?.pause();
+        setIsPlaying(true);
+        void sendRemoteTransfer(activeDeviceId, target.id, 0);
+        return;
+      }
+
       engineRef.current?.loadTrack(target, true);
       setIsPlaying(true);
     },
-    [trackMap, currentTrack.id, isPlaying, contextTrackIds, shuffle, recordPlayed],
+    [
+      trackMap,
+      currentTrack,
+      isPlaying,
+      contextTrackIds,
+      allTracks,
+      shuffle,
+      recordPlayed,
+      activeDeviceId,
+      sendRemoteControl,
+      sendRemoteTransfer,
+    ],
   );
 
   const togglePlayPause = useCallback(() => {
+    if (!currentTrack) return;
+    if (activeDeviceId !== 'local') {
+      engineRef.current?.pause();
+      const nextPlaying = !isPlaying;
+      setIsPlaying(nextPlaying);
+      void sendRemoteControl(activeDeviceId, nextPlaying ? 'play' : 'pause');
+      return;
+    }
     if (isPlaying) {
       engineRef.current?.pause();
       setIsPlaying(false);
@@ -724,16 +1350,24 @@ export const SpotiFreeProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       engineRef.current?.loadTrack(currentTrack, true);
       setIsPlaying(true);
     }
-  }, [isPlaying, currentTrack]);
+  }, [isPlaying, currentTrack, activeDeviceId, sendRemoteControl]);
 
   const skipNext = useCallback(() => {
     advanceTrack(false);
   }, [advanceTrack]);
 
   const skipPrevious = useCallback(() => {
-    const nowSec = engineRef.current?.getCurrentTime() ?? progressSec;
+    if (!currentTrack) return;
+    const nowSec =
+      activeDeviceId === 'local'
+        ? engineRef.current?.getCurrentTime() ?? progressSec
+        : progressSec;
     if (nowSec > 3) {
-      engineRef.current?.seek(0);
+      if (activeDeviceId !== 'local') {
+        void sendRemoteControl(activeDeviceId, 'seek', 0);
+      } else {
+        engineRef.current?.seek(0);
+      }
       setProgressSec(0);
       return;
     }
@@ -748,13 +1382,38 @@ export const SpotiFreeProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     setCurrentTrackId(prevTrack.id);
     setProgressSec(0);
     recordPlayed(prevTrack.id);
+    if (activeDeviceId !== 'local') {
+      engineRef.current?.pause();
+      if (isPlaying) {
+        void sendRemoteTransfer(activeDeviceId, prevTrack.id, 0);
+      }
+      return;
+    }
     engineRef.current?.loadTrack(prevTrack, isPlaying);
-  }, [progressSec, playbackOrder, currentTrack, trackMap, recordPlayed, isPlaying]);
+  }, [
+    progressSec,
+    playbackOrder,
+    currentTrack,
+    trackMap,
+    recordPlayed,
+    isPlaying,
+    activeDeviceId,
+    sendRemoteControl,
+    sendRemoteTransfer,
+  ]);
 
-  const seekTo = useCallback((sec: number) => {
-    engineRef.current?.seek(sec);
-    setProgressSec(sec);
-  }, []);
+  const seekTo = useCallback(
+    (sec: number) => {
+      if (!currentTrack) return;
+      setProgressSec(sec);
+      if (activeDeviceId !== 'local') {
+        void sendRemoteControl(activeDeviceId, 'seek', sec);
+        return;
+      }
+      engineRef.current?.seek(sec);
+    },
+    [currentTrack, activeDeviceId, sendRemoteControl],
+  );
 
   const setVolume = useCallback((vol: number) => {
     const clamped = Math.max(0, Math.min(1, vol));
@@ -769,11 +1428,13 @@ export const SpotiFreeProvider: React.FC<{ children: React.ReactNode }> = ({ chi
   const toggleShuffle = useCallback(() => {
     setShuffle((prev) => {
       const next = !prev;
-      setPlaybackOrder(buildPlaybackOrder(contextTrackIds, currentTrack.id, next));
+      if (currentTrack) {
+        setPlaybackOrder(buildPlaybackOrder(contextTrackIds, currentTrack.id, next));
+      }
       showToast(next ? 'Shuffle turned on' : 'Shuffle turned off');
       return next;
     });
-  }, [contextTrackIds, currentTrack.id, showToast]);
+  }, [contextTrackIds, currentTrack, showToast]);
 
   const cycleRepeatMode = useCallback(() => {
     setRepeatMode((prev) => {
@@ -798,6 +1459,19 @@ export const SpotiFreeProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     [trackMap, showToast],
   );
 
+  const addTracksToQueue = useCallback(
+    (trackIds: string[]) => {
+      if (trackIds.length === 0) return;
+      if (trackIds.length === 1) {
+        addToQueue(trackIds[0]);
+        return;
+      }
+      setUserQueue((prev) => [...prev, ...trackIds]);
+      showToast(`Added ${trackIds.length} songs to Queue`);
+    },
+    [addToQueue, showToast],
+  );
+
   const removeFromQueue = useCallback((queueIndex: number) => {
     setUserQueue((prev) => prev.filter((_, i) => i !== queueIndex));
   }, []);
@@ -817,8 +1491,28 @@ export const SpotiFreeProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       setLikedTrackIds((prev) => {
         const exists = prev.includes(trackId);
         showToast(exists ? 'Removed from Liked Songs' : 'Added to Liked Songs');
-        return exists ? prev.filter((id) => id !== trackId) : [trackId, ...prev];
+        return exists ? prev.filter((id) => id !== trackId) : [...prev, trackId];
       });
+    },
+    [showToast],
+  );
+
+  const setTracksLiked = useCallback(
+    (trackIds: string[], liked: boolean) => {
+      if (trackIds.length === 0) return;
+      const idSet = new Set(trackIds);
+      setLikedTrackIds((prev) => {
+        if (liked) {
+          const toAdd = trackIds.filter((id) => !prev.includes(id));
+          return [...prev, ...toAdd];
+        }
+        return prev.filter((id) => !idSet.has(id));
+      });
+      showToast(
+        liked
+          ? `Saved ${trackIds.length} ${trackIds.length === 1 ? 'song' : 'songs'} to Liked Songs`
+          : `Removed ${trackIds.length} ${trackIds.length === 1 ? 'song' : 'songs'} from Liked Songs`,
+      );
     },
     [showToast],
   );
@@ -857,24 +1551,33 @@ export const SpotiFreeProvider: React.FC<{ children: React.ReactNode }> = ({ chi
   );
 
   const createCustomPlaylist = useCallback(
-    (seedTrackId?: string): Playlist => {
+    (seedTrackIds?: string | string[]): Playlist => {
       const nextNum = customPlaylists.length + 1;
       const palette = ['#1db954', '#7c3aed', '#db2777', '#2563eb', '#d97724', '#0d9488'];
       const color = palette[nextNum % palette.length];
+      const initialTracks = Array.isArray(seedTrackIds)
+        ? Array.from(new Set(seedTrackIds))
+        : seedTrackIds
+          ? [seedTrackIds]
+          : [];
       const newPl: Playlist = {
         id: `pl-custom-${Date.now()}`,
         title: `My Playlist #${nextNum}`,
-        description: 'Created in SpotiFree. Click the title or pencil icon to edit details.',
+        description: '',
         owner: 'You',
         isCustom: true,
         color,
         secondaryColor: '#161616',
         patternSeed: 300 + nextNum * 7,
         followersCount: 1,
-        trackIds: seedTrackId ? [seedTrackId] : [],
+        trackIds: initialTracks,
       };
       setCustomPlaylists((prev) => [newPl, ...prev]);
-      showToast(`Created "${newPl.title}"`);
+      showToast(
+        initialTracks.length > 1
+          ? `Created "${newPl.title}" with ${initialTracks.length} songs`
+          : `Created "${newPl.title}"`,
+      );
       navigate(`/playlist/${newPl.id}`);
       return newPl;
     },
@@ -882,33 +1585,115 @@ export const SpotiFreeProvider: React.FC<{ children: React.ReactNode }> = ({ chi
   );
 
   const updateCustomPlaylist = useCallback(
-    (id: string, patch: { title: string; description: string; color: string }) => {
+    (
+      id: string,
+      patch: { title: string; description: string; color: string; coverUrl?: string | null },
+    ) => {
+      if (patch.coverUrl === null && nasStatus?.enabled) {
+        void fetch(`/api/nas/playlist-cover/${encodeURIComponent(id)}`, {
+          method: 'DELETE',
+        }).catch(() => {});
+      }
       setCustomPlaylists((prev) =>
-        prev.map((pl) =>
-          pl.id === id
-            ? {
-                ...pl,
-                title: patch.title.trim() || pl.title,
-                description: patch.description,
-                color: patch.color || pl.color,
-              }
-            : pl,
-        ),
+        prev.map((pl) => {
+          if (pl.id !== id) return pl;
+          const nextCoverUrl =
+            patch.coverUrl === undefined ? pl.coverUrl : patch.coverUrl || undefined;
+          return {
+            ...pl,
+            title: patch.title.trim() || pl.title,
+            description: patch.description,
+            color: patch.color || pl.color,
+            coverUrl: nextCoverUrl,
+          };
+        }),
       );
       showToast('Playlist details saved');
     },
-    [showToast],
+    [nasStatus?.enabled, showToast],
+  );
+
+  const uploadPlaylistCover = useCallback(
+    async (playlistId: string, file: File): Promise<string | null> => {
+      try {
+        // Center-crop and resize image into a crisp 512x512 JPEG
+        const squareBlob = await new Promise<Blob>((resolve, reject) => {
+          const img = new Image();
+          const objUrl = URL.createObjectURL(file);
+          img.onload = () => {
+            URL.revokeObjectURL(objUrl);
+            const size = 512;
+            const canvas = document.createElement('canvas');
+            canvas.width = size;
+            canvas.height = size;
+            const ctx = canvas.getContext('2d');
+            if (!ctx) {
+              resolve(file);
+              return;
+            }
+            const minDim = Math.min(img.naturalWidth || size, img.naturalHeight || size);
+            const sx = Math.max(0, ((img.naturalWidth || size) - minDim) / 2);
+            const sy = Math.max(0, ((img.naturalHeight || size) - minDim) / 2);
+            ctx.drawImage(img, sx, sy, minDim, minDim, 0, 0, size, size);
+            canvas.toBlob(
+              (blob) => {
+                if (blob) resolve(blob);
+                else resolve(file);
+              },
+              'image/jpeg',
+              0.86,
+            );
+          };
+          img.onerror = () => {
+            URL.revokeObjectURL(objUrl);
+            reject(new Error('Invalid image'));
+          };
+          img.src = objUrl;
+        });
+
+        if (nasStatus?.enabled) {
+          const res = await fetch(`/api/nas/playlist-cover/${encodeURIComponent(playlistId)}`, {
+            method: 'PUT',
+            headers: { 'Content-Type': squareBlob.type || 'image/jpeg' },
+            body: squareBlob,
+          });
+          if (res.ok) {
+            const data = (await res.json()) as { coverUrl?: string };
+            if (data.coverUrl) return data.coverUrl;
+          }
+        }
+
+        // Offline / local fallback: store compact base64 data URL
+        const dataUrl = await new Promise<string>((resolve, reject) => {
+          const reader = new FileReader();
+          reader.onload = () => resolve(String(reader.result || ''));
+          reader.onerror = () => reject(new Error('Read failed'));
+          reader.readAsDataURL(squareBlob);
+        });
+        return dataUrl || null;
+      } catch {
+        showToast('Could not read selected image');
+        return null;
+      }
+    },
+    [nasStatus?.enabled, showToast],
   );
 
   const deleteCustomPlaylist = useCallback(
     (id: string) => {
+      if (nasStatus?.enabled) {
+        void fetch(`/api/nas/playlist-cover/${encodeURIComponent(id)}`, {
+          method: 'DELETE',
+        }).catch(() => {});
+      }
       setCustomPlaylists((prev) => prev.filter((pl) => pl.id !== id));
+      setDeletingPlaylistId(null);
       showToast('Deleted playlist');
       if (currentPath === `/playlist/${id}`) {
         navigate('/');
       }
     },
-    [currentPath, navigate, showToast],
+    [currentPath, nasStatus?.enabled, navigate, showToast],
   );
 
   const addTrackToPlaylist = useCallback(
@@ -926,6 +1711,30 @@ export const SpotiFreeProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     [playlistMap, showToast],
   );
 
+  const addTracksToPlaylist = useCallback(
+    (playlistId: string, trackIds: string[]) => {
+      if (trackIds.length === 0) return;
+      if (trackIds.length === 1) {
+        addTrackToPlaylist(playlistId, trackIds[0]);
+        return;
+      }
+      setCustomPlaylists((prev) =>
+        prev.map((pl) => {
+          if (pl.id !== playlistId) return pl;
+          const existing = new Set(pl.trackIds);
+          const nextToAdd = trackIds.filter((id) => !existing.has(id));
+          if (nextToAdd.length === 0) return pl;
+          return { ...pl, trackIds: [...pl.trackIds, ...nextToAdd] };
+        }),
+      );
+      const pl = playlistMap.get(playlistId);
+      showToast(
+        pl ? `Added ${trackIds.length} songs to "${pl.title}"` : `Added ${trackIds.length} songs to playlist`,
+      );
+    },
+    [addTrackToPlaylist, playlistMap, showToast],
+  );
+
   const removeTrackFromPlaylist = useCallback(
     (playlistId: string, trackId: string) => {
       setCustomPlaylists((prev) =>
@@ -938,11 +1747,39 @@ export const SpotiFreeProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     [showToast],
   );
 
-  const togglePinPlaylist = useCallback((playlistId: string) => {
-    setCustomPlaylists((prev) =>
-      prev.map((pl) => (pl.id === playlistId ? { ...pl, pinned: !pl.pinned } : pl)),
-    );
-  }, []);
+  const removeTracksFromPlaylist = useCallback(
+    (playlistId: string, trackIds: string[]) => {
+      if (trackIds.length === 0) return;
+      if (trackIds.length === 1) {
+        removeTrackFromPlaylist(playlistId, trackIds[0]);
+        return;
+      }
+      const removeSet = new Set(trackIds);
+      setCustomPlaylists((prev) =>
+        prev.map((pl) =>
+          pl.id === playlistId
+            ? { ...pl, trackIds: pl.trackIds.filter((id) => !removeSet.has(id)) }
+            : pl,
+        ),
+      );
+      showToast(`Removed ${trackIds.length} songs from playlist`);
+    },
+    [removeTrackFromPlaylist, showToast],
+  );
+
+  const togglePinPlaylist = useCallback(
+    (playlistId: string) => {
+      const target = playlistMap.get(playlistId);
+      const nextPinned = !target?.pinned;
+      setCustomPlaylists((prev) =>
+        prev.map((pl) => (pl.id === playlistId ? { ...pl, pinned: !pl.pinned } : pl)),
+      );
+      if (target) {
+        showToast(nextPinned ? `Pinned "${target.title}"` : `Unpinned "${target.title}"`);
+      }
+    },
+    [playlistMap, showToast],
+  );
 
   const importLocalFiles = useCallback(
     async (files: FileList | File[]) => {
@@ -954,7 +1791,6 @@ export const SpotiFreeProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         return;
       }
 
-      // If connected to Raspberry Pi NAS, upload directly to ~/Music on the Pi so PC & Phone share them!
       if (nasStatus?.enabled) {
         setNasSyncing(true);
         let uploadedCount = 0;
@@ -1015,7 +1851,7 @@ export const SpotiFreeProvider: React.FC<{ children: React.ReactNode }> = ({ chi
               const url = URL.createObjectURL(file);
               const cleanName = file.name.replace(/\.[^/.]+$/, '');
               const parts = cleanName.includes(' - ') ? cleanName.split(' - ') : ['Local Artist', cleanName];
-              const artistName = parts.length > 1 ? parts[0].trim() : 'Local Files';
+              const artistName = parts.length > 1 ? parts[0].trim() : 'Local Artist';
               const title = (parts.length > 1 ? parts.slice(1).join(' - ') : parts[0]).trim();
 
               const probe = new Audio(url);
@@ -1035,9 +1871,9 @@ export const SpotiFreeProvider: React.FC<{ children: React.ReactNode }> = ({ chi
                 resolve({
                   id: trackId,
                   title,
-                  artistId: 'art-neon-harbor',
+                  artistId: `artist-${slugify(artistName)}`,
                   artistName,
-                  albumId: 'alb-chrome-horizon',
+                  albumId: 'album-local-files',
                   albumTitle: 'Local Files',
                   durationSec: trackDuration,
                   plays: 1,
@@ -1051,10 +1887,7 @@ export const SpotiFreeProvider: React.FC<{ children: React.ReactNode }> = ({ chi
                   drumStyle: 'minimal',
                   chords: [[0, 4, 7]],
                   melody: [0, 4, 7, 12],
-                  lyrics: [
-                    { timeSec: 0, text: `♪ Playing local audio file: ${file.name}` },
-                    { timeSec: 8, text: 'Stored offline in SpotiFree IndexedDB device storage' },
-                  ],
+                  lyrics: [],
                   audioUrl: url,
                   isLocalFile: true,
                 });
@@ -1065,7 +1898,7 @@ export const SpotiFreeProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         ),
       );
 
-      setDeviceLocalTracks((prev) => [...created, ...prev]);
+      setDeviceLocalTracks((prev) => [...prev, ...created]);
       showToast(`Imported ${created.length} local audio ${created.length === 1 ? 'track' : 'tracks'}`);
       navigate('/collection/local-files');
     },
@@ -1098,27 +1931,207 @@ export const SpotiFreeProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     [rightSidebarOpen, rightSidebarTab],
   );
 
-  const setActiveDevice = useCallback(
-    (device: string) => {
-      setActiveDeviceState(device);
-      showToast(`Playback output switched to ${device}`);
+  const transferPlayback = useCallback(
+    async (targetId: string) => {
+      if (targetId === activeDeviceId) return;
+
+      const targetDevice = devices.find((d) => d.id === targetId);
+      const pos =
+        activeDeviceId === 'local'
+          ? engineRef.current?.getCurrentTime() ?? progressSec
+          : progressSec;
+
+      setTransferringDeviceId(targetId);
+      try {
+        if (targetId === 'local') {
+          await sendRemoteTransfer('local', currentTrack?.id || '', pos);
+          setActiveDeviceId('local');
+          engineRef.current?.setVolume(effectiveVolume);
+          if (currentTrack) {
+            engineRef.current?.loadTrack(currentTrack, false);
+            if (pos > 0.5) {
+              engineRef.current?.seek(pos);
+            }
+            if (isPlaying) {
+              engineRef.current?.play();
+            }
+          }
+          setProgressSec(pos);
+          showToast('Playback switched to This phone');
+          return;
+        }
+
+        if (!currentTrack) {
+          showToast('Pick a song first before transferring to a speaker');
+          return;
+        }
+
+        engineRef.current?.pause();
+        engineRef.current?.setVolume(0);
+
+        const ok = await sendRemoteTransfer(targetId, currentTrack.id, pos);
+        if (ok) {
+          setActiveDeviceId(targetId);
+          setProgressSec(pos);
+          setIsPlaying(true);
+          showToast(`Playing on ${targetDevice?.name || targetId}`);
+        } else if (activeDeviceId === 'local') {
+          engineRef.current?.setVolume(effectiveVolume);
+        }
+      } finally {
+        setTransferringDeviceId(null);
+      }
     },
-    [showToast],
+    [
+      activeDeviceId,
+      devices,
+      progressSec,
+      currentTrack,
+      effectiveVolume,
+      isPlaying,
+      sendRemoteTransfer,
+      showToast,
+    ],
+  );
+
+  const setActiveDevice = useCallback(
+    (deviceIdOrName: string) => {
+      const byId = devices.find((d) => d.id === deviceIdOrName);
+      const byName = devices.find((d) => d.name === deviceIdOrName);
+      const targetId = byId?.id || byName?.id || 'local';
+      void transferPlayback(targetId);
+    },
+    [devices, transferPlayback],
   );
 
   const upcomingContextIds = useMemo(() => {
+    if (!currentTrack) return [];
     const idx = playbackOrder.indexOf(currentTrack.id);
     if (idx === -1) return playbackOrder;
     return playbackOrder.slice(idx + 1);
-  }, [playbackOrder, currentTrack.id]);
+  }, [playbackOrder, currentTrack]);
 
   const sampleSpectrum = useCallback((target: Uint8Array<ArrayBuffer>) => {
     return engineRef.current?.getFrequencyBins(target) ?? false;
   }, []);
 
+  const refreshCurrentTrackLyrics = useCallback(() => {
+    if (!currentTrack) return;
+    lyricsCacheRef.current.delete(currentTrack.id);
+    setLyricsReloadNonce((n) => n + 1);
+  }, [currentTrack]);
+
+  // Fetch synced/plain lyrics via /api/lyrics (without filtering by artist)
+  useEffect(() => {
+    if (!currentTrack) {
+      setCurrentTrackLyrics({
+        status: 'idle',
+        syncedLines: [],
+        plainLines: [],
+        source: 'none',
+      });
+      return;
+    }
+
+    const forceRefresh = lyricsReloadNonce > 0 && !lyricsCacheRef.current.has(currentTrack.id);
+    const cached = lyricsCacheRef.current.get(currentTrack.id);
+    if (cached) {
+      setCurrentTrackLyrics(cached);
+      return;
+    }
+
+    const controller = new AbortController();
+    setCurrentTrackLyrics({
+      status: 'loading',
+      syncedLines: [],
+      plainLines: [],
+      source: 'none',
+    });
+
+    const params = new URLSearchParams({
+      track_id: currentTrack.id,
+      track_name: currentTrack.title,
+    });
+    if (currentTrack.artistName) {
+      params.set('artist_name', currentTrack.artistName);
+    }
+    if (
+      currentTrack.albumTitle &&
+      currentTrack.albumTitle !== 'Pi NAS Storage' &&
+      currentTrack.albumTitle !== 'Local Files'
+    ) {
+      params.set('album_name', currentTrack.albumTitle);
+    }
+    if (currentTrack.durationSec > 0) {
+      params.set('duration', String(Math.round(currentTrack.durationSec)));
+    }
+    if (forceRefresh) {
+      params.set('refresh', '1');
+    }
+
+    void fetch(`/api/lyrics?${params.toString()}`, {
+      signal: controller.signal,
+      cache: 'no-store',
+    })
+      .then(async (res) => {
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        return (await res.json()) as {
+          found?: boolean;
+          syncedLyrics?: string | null;
+          plainLyrics?: string | null;
+          instrumental?: boolean;
+          source?: string;
+        };
+      })
+      .then((data) => {
+        if (controller.signal.aborted) return;
+        const src: TrackLyricsState['source'] =
+          data.source === 'cache' || data.source === 'cache-miss'
+            ? 'cache'
+            : data.source === 'lrclib' || data.source === 'lrclib-miss'
+              ? 'lrclib'
+              : 'none';
+
+        const syncedLines = parseLrc(data.syncedLyrics);
+        const plainLines = splitPlainLyrics(data.plainLyrics);
+
+        let nextState: TrackLyricsState;
+        if (syncedLines.length > 0) {
+          nextState = { status: 'synced', syncedLines, plainLines, source: src };
+        } else if (plainLines.length > 0) {
+          nextState = { status: 'plain', syncedLines: [], plainLines, source: src };
+        } else if (data.instrumental) {
+          nextState = { status: 'instrumental', syncedLines: [], plainLines: [], source: src };
+        } else {
+          nextState = { status: 'empty', syncedLines: [], plainLines: [], source: src };
+        }
+
+        if (data.source !== 'error') {
+          lyricsCacheRef.current.set(currentTrack.id, nextState);
+        }
+        setCurrentTrackLyrics(nextState);
+      })
+      .catch(() => {
+        if (controller.signal.aborted) return;
+        setCurrentTrackLyrics({
+          status: 'empty',
+          syncedLines: [],
+          plainLines: [],
+          source: 'none',
+        });
+      });
+
+    return () => {
+      controller.abort();
+    };
+  }, [
+    currentTrack,
+    lyricsReloadNonce,
+  ]);
+
   // Sync phone lock-screen & Bluetooth headset controls via Media Session API
   useEffect(() => {
-    if (typeof navigator === 'undefined' || !('mediaSession' in navigator)) return;
+    if (!currentTrack || typeof navigator === 'undefined' || !('mediaSession' in navigator)) return;
     try {
       navigator.mediaSession.metadata = new MediaMetadata({
         title: currentTrack.title,
@@ -1153,7 +2166,7 @@ export const SpotiFreeProvider: React.FC<{ children: React.ReactNode }> = ({ chi
   }, [currentTrack, isPlaying, togglePlayPause, skipPrevious, skipNext, seekTo]);
 
   useEffect(() => {
-    if (typeof navigator === 'undefined' || !('mediaSession' in navigator)) return;
+    if (!currentTrack || typeof navigator === 'undefined' || !('mediaSession' in navigator)) return;
     try {
       navigator.mediaSession.setPositionState?.({
         duration: Math.max(1, currentTrack.durationSec),
@@ -1163,7 +2176,7 @@ export const SpotiFreeProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     } catch {
       // Ignore position state errors
     }
-  }, [currentTrack.durationSec, progressSec]);
+  }, [currentTrack, progressSec]);
 
   // Global keyboard shortcuts (Space, M, L, S, R, N, P, ?, Ctrl+K)
   useEffect(() => {
@@ -1188,7 +2201,7 @@ export const SpotiFreeProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       } else if (e.key === 'm' || e.key === 'M') {
         toggleMute();
       } else if (e.key === 'l' || e.key === 'L') {
-        toggleLikeTrack(currentTrack.id);
+        if (currentTrack) toggleLikeTrack(currentTrack.id);
       } else if (e.key === 's' || e.key === 'S') {
         toggleShuffle();
       } else if (e.key === 'r' || e.key === 'R') {
@@ -1208,7 +2221,7 @@ export const SpotiFreeProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     togglePlayPause,
     toggleMute,
     toggleLikeTrack,
-    currentTrack.id,
+    currentTrack,
     toggleShuffle,
     cycleRepeatMode,
     skipNext,
@@ -1230,8 +2243,8 @@ export const SpotiFreeProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     nasStatus,
     nasSyncing,
     rescanNas,
-    artists: ARTISTS,
-    albums: ALBUMS,
+    artists,
+    albums,
     allPlaylists,
     getTrack: (id) => trackMap.get(id),
     getArtist: (id) => artistMap.get(id),
@@ -1240,6 +2253,8 @@ export const SpotiFreeProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     importLocalFiles,
 
     currentTrack,
+    currentTrackLyrics,
+    refreshCurrentTrackLyrics,
     isPlaying,
     progressSec,
     volume,
@@ -1252,7 +2267,13 @@ export const SpotiFreeProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     userQueue,
     upcomingContextIds,
     recentlyPlayedIds,
+    devices,
+    activeDeviceId,
     activeDevice,
+    devicesRefreshing,
+    transferringDeviceId,
+    refreshDevices,
+    transferPlayback,
     setActiveDevice,
     playTrack,
     togglePlayPause,
@@ -1264,13 +2285,25 @@ export const SpotiFreeProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     toggleShuffle,
     cycleRepeatMode,
     addToQueue,
+    addTracksToQueue,
     removeFromQueue,
     clearQueue,
     sampleSpectrum,
 
+    eqEnabled,
+    eqPreset,
+    eqBands,
+    eqModalOpen,
+    setEqModalOpen,
+    setEqEnabled,
+    selectEqPreset,
+    setEqBandGain,
+    resetEq,
+
     likedTrackIds,
     isTrackLiked,
     toggleLikeTrack,
+    setTracksLiked,
     savedPlaylistIds,
     toggleSavePlaylist,
     savedAlbumIds,
@@ -1279,9 +2312,12 @@ export const SpotiFreeProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     toggleFollowArtist,
     createCustomPlaylist,
     updateCustomPlaylist,
+    uploadPlaylistCover,
     deleteCustomPlaylist,
     addTrackToPlaylist,
+    addTracksToPlaylist,
     removeTrackFromPlaylist,
+    removeTracksFromPlaylist,
     togglePinPlaylist,
 
     recentSearches,
@@ -1307,6 +2343,8 @@ export const SpotiFreeProvider: React.FC<{ children: React.ReactNode }> = ({ chi
 
     editingPlaylistId,
     setEditingPlaylistId,
+    deletingPlaylistId,
+    setDeletingPlaylistId,
     shortcutsModalOpen,
     setShortcutsModalOpen,
     mobilePlayerOpen,

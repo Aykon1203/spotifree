@@ -20,8 +20,12 @@ if ! command -v node >/dev/null 2>&1 || [ "$(node -v | sed 's/v//' | cut -d. -f1
 fi
 echo "Node.js version: $(node -v)"
 
-echo "==> [2/4] Ensuring music folder exists at ${MUSIC_DIR}..."
+echo "==> [2/4] Ensuring music folder exists at ${MUSIC_DIR} & installing speaker drivers..."
 mkdir -p "${MUSIC_DIR}"
+cd "${APP_DIR}"
+if [ -f "${APP_DIR}/package.json" ]; then
+  npm install --omit=dev --no-audit --no-fund
+fi
 
 echo "==> [3/4] Installing systemd auto-start service (spotifree.service)..."
 NODE_BIN="$(command -v node)"

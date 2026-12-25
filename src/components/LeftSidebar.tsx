@@ -1,5 +1,5 @@
 import React, { useMemo, useState } from 'react';
-import { CoverArt } from './CoverArt';
+import { CoverArt, MosaicTile, resolvePlaylistCover } from './CoverArt';
 import {
   CloseIcon,
   EqualizerBars,
@@ -25,6 +25,8 @@ interface LibraryEntry {
   pinned?: boolean;
   color: string;
   secondaryColor: string;
+  imageUrl?: string;
+  mosaicTiles?: MosaicTile[];
   seed: number;
   trackIds: string[];
 }
@@ -50,7 +52,9 @@ export const LeftSidebar: React.FC = () => {
     savedAlbumIds,
     artists,
     followedArtistIds,
+    getTrack,
     createCustomPlaylist,
+    togglePinPlaylist,
     currentTrack,
     contextPath,
     isPlaying,
@@ -104,6 +108,7 @@ export const LeftSidebar: React.FC = () => {
       allPlaylists
         .filter((pl) => pl.isCustom || savedPlaylistIds.includes(pl.id))
         .forEach((pl) => {
+          const cov = resolvePlaylistCover(pl, getTrack);
           list.push({
             key: `pl-${pl.id}`,
             id: pl.id,
@@ -114,6 +119,8 @@ export const LeftSidebar: React.FC = () => {
             pinned: pl.pinned,
             color: pl.color,
             secondaryColor: pl.secondaryColor,
+            imageUrl: cov.imageUrl,
+            mosaicTiles: cov.mosaicTiles,
             seed: pl.patternSeed,
             trackIds: pl.trackIds,
           });
@@ -133,6 +140,7 @@ export const LeftSidebar: React.FC = () => {
             path: `/album/${al.id}`,
             color: al.color,
             secondaryColor: al.secondaryColor,
+            imageUrl: al.coverUrl,
             seed: al.patternSeed,
             trackIds: al.trackIds,
           });
@@ -155,6 +163,7 @@ export const LeftSidebar: React.FC = () => {
             path: `/artist/${ar.id}`,
             color: ar.color,
             secondaryColor: ar.secondaryColor,
+            imageUrl: ar.coverUrl,
             seed: 400 + idx,
             trackIds: artistTracks,
           });
@@ -184,6 +193,7 @@ export const LeftSidebar: React.FC = () => {
     savedAlbumIds,
     artists,
     followedArtistIds,
+    getTrack,
     libQuery,
     librarySort,
   ]);
@@ -333,7 +343,9 @@ export const LeftSidebar: React.FC = () => {
           const isSelected = currentPath === entry.path;
           const isContextActive =
             contextPath === entry.path ||
-            (entry.trackIds.length > 0 && contextPath === entry.path && entry.trackIds.includes(currentTrack.id));
+            (entry.trackIds.length > 0 &&
+              contextPath === entry.path &&
+              Boolean(currentTrack && entry.trackIds.includes(currentTrack.id)));
 
           return (
             <div
@@ -364,8 +376,12 @@ export const LeftSidebar: React.FC = () => {
                           ? 'local'
                           : entry.kind === 'artist'
                             ? 'artist'
-                            : 'default'
+                            : entry.mosaicTiles
+                              ? 'mosaic'
+                              : 'default'
                     }
+                    imageUrl={entry.imageUrl}
+                    mosaicTiles={entry.mosaicTiles}
                     color={entry.color}
                     secondaryColor={entry.secondaryColor}
                     seed={entry.seed}
@@ -394,6 +410,20 @@ export const LeftSidebar: React.FC = () => {
                     <span className="library-item__title" data-testid="list-row-title">
                       {entry.title}
                     </span>
+                    {entry.kind === 'playlist' && (
+                      <button
+                        type="button"
+                        className={`library-pin-btn ${entry.pinned ? 'is-pinned' : ''}`}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          togglePinPlaylist(entry.id);
+                        }}
+                        aria-label={entry.pinned ? `Unpin ${entry.title}` : `Pin ${entry.title}`}
+                        title={entry.pinned ? 'Unpin playlist' : 'Pin playlist to top'}
+                      >
+                        <PinIcon size={12} />
+                      </button>
+                    )}
                     {isContextActive && <EqualizerBars playing={isPlaying} size={13} />}
                   </div>
                   <div className="library-item__sub">
