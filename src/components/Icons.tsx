@@ -277,24 +277,6 @@ export const KeyboardIcon: React.FC<IconProps> = ({ size = 16, className }) => (
   </svg>
 );
 
-export const ArtistIcon: React.FC<IconProps> = ({ size = 18, className }) => (
-  <svg width={size} height={size} viewBox="0 0 24 24" fill="currentColor" className={className} aria-hidden="true">
-    <path d="M12 3a4.5 4.5 0 1 0 0 9 4.5 4.5 0 0 0 0-9zM6 7.5a6 6 0 1 1 12 0 6 6 0 0 1-12 0zM4.5 19.75c0-2.9 2.65-5.25 7.5-5.25s7.5 2.35 7.5 5.25V21H18v-1.25c0-1.95-1.96-3.75-6-3.75s-6 1.8-6 3.75V21H4.5v-1.25z" />
-  </svg>
-);
-
-export const AlbumDiscIcon: React.FC<IconProps> = ({ size = 18, className }) => (
-  <svg width={size} height={size} viewBox="0 0 24 24" fill="currentColor" className={className} aria-hidden="true">
-    <path d="M12 2a10 10 0 1 0 0 20 10 10 0 0 0 0-20zm0 1.5a8.5 8.5 0 1 1 0 17 8.5 8.5 0 0 1 0-17zm0 5a3.5 3.5 0 1 0 0 7 3.5 3.5 0 0 0 0-7zm0 1.5a2 2 0 1 1 0 4 2 2 0 0 1 0-4z" />
-  </svg>
-);
-
-export const EqualizerSlidersIcon: React.FC<IconProps> = ({ size = 16, className }) => (
-  <svg width={size} height={size} viewBox="0 0 16 16" fill="currentColor" className={className} aria-hidden="true">
-    <path d="M3.25 1a.75.75 0 0 1 .75.75v6.56a2.25 2.25 0 0 1 0 4.38v1.56a.75.75 0 0 1-1.5 0v-1.56a2.25 2.25 0 0 1 0-4.38V1.75A.75.75 0 0 1 3.25 1zm0 8.5a.75.75 0 1 0 0 1.5.75.75 0 0 0 0-1.5zM8 1a.75.75 0 0 1 .75.75v1.56a2.25 2.25 0 0 1 0 4.38v6.56a.75.75 0 0 1-1.5 0V7.69a2.25 2.25 0 0 1 0-4.38V1.75A.75.75 0 0 1 8 1zm0 3.5a.75.75 0 1 0 0 1.5.75.75 0 0 0 0-1.5zm4.75-3.5a.75.75 0 0 1 .75.75v5.06a2.25 2.25 0 0 1 0 4.38v3.06a.75.75 0 0 1-1.5 0v-3.06a2.25 2.25 0 0 1 0-4.38V1.75a.75.75 0 0 1 .75-.75zm0 7a.75.75 0 1 0 0 1.5.75.75 0 0 0 0-1.5z" />
-  </svg>
-);
-
 /**
  * Animated or static green equalizer bars matching xpui.spa/images/equaliser-green.svg
  */

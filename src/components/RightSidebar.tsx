@@ -4,9 +4,11 @@ import {
   CloseIcon,
   EqualizerBars,
   LikedCheckIcon,
-  LyricsMicIcon,
+  PlayIcon,
+  VerifiedBadgeIcon,
 } from './Icons';
-import { useSpotiFree } from '../state/store';
+import { FRIEND_ACTIVITY } from '../data/catalog';
+import { formatCompactNumber, useSpotiFree } from '../state/store';
 import { RightPanelTab } from '../types';
 
 export const RightSidebar: React.FC = () => {
@@ -20,8 +22,6 @@ export const RightSidebar: React.FC = () => {
     contextLabel,
     contextPath,
     navigate,
-    allTracks,
-    nasStatus,
     getArtist,
     getTrack,
     isTrackLiked,
@@ -37,12 +37,9 @@ export const RightSidebar: React.FC = () => {
 
   if (!rightSidebarOpen) return null;
 
-  const artist = currentTrack ? getArtist(currentTrack.artistId) : undefined;
+  const artist = getArtist(currentTrack.artistId);
   const isFollowing = artist ? followedArtistIds.includes(artist.id) : false;
-  const liked = currentTrack ? isTrackLiked(currentTrack.id) : false;
-  const artistSongCount = artist
-    ? allTracks.filter((t) => t.artistId === artist.id).length
-    : 0;
+  const liked = isTrackLiked(currentTrack.id);
 
   const nextTrackId = userQueue[0] || upcomingContextIds[0];
   const nextTrack = nextTrackId ? getTrack(nextTrackId) : undefined;
@@ -50,6 +47,7 @@ export const RightSidebar: React.FC = () => {
   const tabs: { id: RightPanelTab; label: string }[] = [
     { id: 'npv', label: 'Now Playing' },
     { id: 'queue', label: userQueue.length > 0 ? `Queue (${userQueue.length})` : 'Queue' },
+    { id: 'friends', label: 'Friends' },
   ];
 
   return (
@@ -80,18 +78,7 @@ export const RightSidebar: React.FC = () => {
       </div>
 
       <div className="right-sidebar__scroll">
-        {!currentTrack ? (
-          <div className="npv-content">
-            <div className="npv-card">
-              <div className="npv-card__body">
-                <h4>Nothing playing yet</h4>
-                <p className="muted-note">
-                  Upload songs to your Pi NAS or import local audio files to start listening.
-                </p>
-              </div>
-            </div>
-          </div>
-        ) : rightSidebarTab === 'npv' ? (
+        {rightSidebarTab === 'npv' && (
           <div className="npv-content">
             <button
               type="button"
@@ -143,26 +130,56 @@ export const RightSidebar: React.FC = () => {
             </div>
 
             <div className="npv-audio-specs">
+              <span className="spec-pill">{currentTrack.bpm} BPM</span>
+              <span className="spec-pill">{currentTrack.genre}</span>
               <span className="spec-pill">
-                {nasStatus?.enabled ? 'Pi NAS' : 'Local Audio'}
+                {currentTrack.isLocalFile ? 'Local Audio' : 'Web Audio Synth'}
               </span>
-              {currentTrack.genre && currentTrack.genre !== 'Local Audio' && (
-                <span className="spec-pill">{currentTrack.genre}</span>
-              )}
-              <button
-                type="button"
-                className="pill-action-btn"
-                onClick={() => navigate('/lyrics')}
-              >
-                <LyricsMicIcon size={13} />
-                <span>Lyrics</span>
-              </button>
             </div>
+
+            {artist && (
+              <div className="npv-card" data-testid="author-about-card">
+                <div
+                  className="npv-artist-banner"
+                  style={{
+                    background: `linear-gradient(160deg, ${artist.color}, ${artist.secondaryColor})`,
+                  }}
+                  onClick={() => navigate(`/artist/${artist.id}`)}
+                >
+                  <span className="npv-card__eyebrow">About the artist</span>
+                  {artist.verified && (
+                    <span className="npv-verified-chip">
+                      <VerifiedBadgeIcon size={16} /> Verified Artist
+                    </span>
+                  )}
+                </div>
+                <div className="npv-card__body">
+                  <button
+                    type="button"
+                    className="npv-artist-name"
+                    onClick={() => navigate(`/artist/${artist.id}`)}
+                  >
+                    {artist.name}
+                  </button>
+                  <div className="npv-listeners-row">
+                    <span>{formatCompactNumber(artist.monthlyListeners)} monthly listeners</span>
+                    <button
+                      type="button"
+                      className={`follow-outline-btn ${isFollowing ? 'is-following' : ''}`}
+                      onClick={() => toggleFollowArtist(artist.id)}
+                    >
+                      {isFollowing ? 'Following' : 'Follow'}
+                    </button>
+                  </div>
+                  <p className="npv-bio">{artist.bio}</p>
+                </div>
+              </div>
+            )}
 
             <div className="npv-card">
               <div className="npv-card__body">
                 <div className="npv-card__header-row">
-                  <h4>Track details</h4>
+                  <h4>Credits</h4>
                   <button
                     type="button"
                     className="text-link-btn"
@@ -174,9 +191,7 @@ export const RightSidebar: React.FC = () => {
                 <div className="credits-row" data-testid="credits-artist-row">
                   <div>
                     <div className="credits-row__name">{currentTrack.artistName}</div>
-                    <div className="credits-row__role">
-                      {artistSongCount} {artistSongCount === 1 ? 'song' : 'songs'} in your library
-                    </div>
+                    <div className="credits-row__role">Main Artist, Producer, Synth Programming</div>
                   </div>
                   {artist && (
                     <button
@@ -188,11 +203,11 @@ export const RightSidebar: React.FC = () => {
                     </button>
                   )}
                 </div>
-                {currentTrack.albumTitle && (
+                {currentTrack.featuring && (
                   <div className="credits-row">
                     <div>
-                      <div className="credits-row__name">{currentTrack.albumTitle}</div>
-                      <div className="credits-row__role">Album / Folder</div>
+                      <div className="credits-row__name">{currentTrack.featuring}</div>
+                      <div className="credits-row__role">Featured Artist</div>
                     </div>
                   </div>
                 )}
@@ -218,8 +233,6 @@ export const RightSidebar: React.FC = () => {
                     onClick={() => playTrack(nextTrack.id)}
                   >
                     <CoverArt
-                      variant={nextTrack.isLocalFile ? 'local' : 'default'}
-                      imageUrl={nextTrack.coverUrl}
                       color={nextTrack.color}
                       secondaryColor={nextTrack.secondaryColor}
                       seed={nextTrack.bpm}
@@ -235,14 +248,14 @@ export const RightSidebar: React.FC = () => {
               </div>
             )}
           </div>
-        ) : (
+        )}
+
+        {rightSidebarTab === 'queue' && (
           <div className="queue-panel">
             <div className="queue-section">
               <h4 className="queue-section__title">Now playing</h4>
               <div className="queue-row is-current">
                 <CoverArt
-                  variant={currentTrack.isLocalFile ? 'local' : 'default'}
-                  imageUrl={currentTrack.coverUrl}
                   color={currentTrack.color}
                   secondaryColor={currentTrack.secondaryColor}
                   seed={currentTrack.bpm}
@@ -279,8 +292,6 @@ export const RightSidebar: React.FC = () => {
                         }}
                       >
                         <CoverArt
-                          variant={trk.isLocalFile ? 'local' : 'default'}
-                          imageUrl={trk.coverUrl}
                           color={trk.color}
                           secondaryColor={trk.secondaryColor}
                           seed={trk.bpm}
@@ -323,8 +334,6 @@ export const RightSidebar: React.FC = () => {
                         onClick={() => playTrack(trk.id)}
                       >
                         <CoverArt
-                          variant={trk.isLocalFile ? 'local' : 'default'}
-                          imageUrl={trk.coverUrl}
                           color={trk.color}
                           secondaryColor={trk.secondaryColor}
                           seed={trk.bpm}
@@ -341,6 +350,60 @@ export const RightSidebar: React.FC = () => {
                 })
               )}
             </div>
+          </div>
+        )}
+
+        {rightSidebarTab === 'friends' && (
+          <div className="friends-panel">
+            <p className="friends-panel__intro">
+              See what your friends are playing right now. Click any track to listen along.
+            </p>
+            {FRIEND_ACTIVITY.map((item) => {
+              const trk = getTrack(item.trackId);
+              if (!trk) return null;
+              return (
+                <div
+                  key={item.id}
+                  className="friend-row"
+                  data-testid="new-listening-activity-row"
+                >
+                  <div
+                    className="friend-avatar"
+                    style={{ backgroundColor: item.avatarColor }}
+                  >
+                    {item.initials}
+                  </div>
+                  <div className="friend-row__body">
+                    <div className="friend-row__top">
+                      <span className="friend-row__name">{item.friendName}</span>
+                      <span
+                        className="friend-row__time"
+                        data-testid="new-listening-activity-timestamp"
+                      >
+                        {item.timeAgo === 'Now' ? <EqualizerBars playing size={11} /> : item.timeAgo}
+                      </span>
+                    </div>
+                    <button
+                      type="button"
+                      className="friend-row__track"
+                      onClick={() => playTrack(trk.id, [trk.id], item.contextName, item.contextPath)}
+                    >
+                      <PlayIcon size={10} />
+                      <span>
+                        {trk.title} • {trk.artistName}
+                      </span>
+                    </button>
+                    <button
+                      type="button"
+                      className="friend-row__context"
+                      onClick={() => navigate(item.contextPath)}
+                    >
+                      ♫ {item.contextName}
+                    </button>
+                  </div>
+                </div>
+              );
+            })}
           </div>
         )}
       </div>

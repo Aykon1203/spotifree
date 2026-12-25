@@ -1,7 +1,6 @@
-import React, { useEffect, useRef, useState } from 'react';
-import { CoverArt, resolvePlaylistCover } from './CoverArt';
-import { CloseIcon, EditPencilIcon } from './Icons';
-import { EQ_BANDS, EQ_PRESETS } from '../audio/eqPresets';
+import React, { useEffect, useState } from 'react';
+import { CoverArt } from './CoverArt';
+import { CloseIcon } from './Icons';
 import { useSpotiFree } from '../state/store';
 
 const COLOR_SWATCHES = [
@@ -19,82 +18,29 @@ export const ModalsAndToast: React.FC = () => {
   const {
     editingPlaylistId,
     setEditingPlaylistId,
-    deletingPlaylistId,
-    setDeletingPlaylistId,
-    deleteCustomPlaylist,
     getPlaylist,
-    getTrack,
     updateCustomPlaylist,
-    uploadPlaylistCover,
     shortcutsModalOpen,
     setShortcutsModalOpen,
     installModalOpen,
     setInstallModalOpen,
     canInstallPwa,
     triggerPwaInstall,
-    eqEnabled,
-    eqPreset,
-    eqBands,
-    eqModalOpen,
-    setEqModalOpen,
-    setEqEnabled,
-    selectEqPreset,
-    setEqBandGain,
-    resetEq,
     toastMessage,
   } = useSpotiFree();
 
   const editingPlaylist = editingPlaylistId ? getPlaylist(editingPlaylistId) : undefined;
-  const deletingPlaylist = deletingPlaylistId ? getPlaylist(deletingPlaylistId) : undefined;
   const [title, setTitle] = useState('');
   const [description, setDescription] = useState('');
   const [color, setColor] = useState('#1db954');
-  const [pendingCoverFile, setPendingCoverFile] = useState<File | null>(null);
-  const [previewCoverUrl, setPreviewCoverUrl] = useState<string | null>(null);
-  const [removeCover, setRemoveCover] = useState(false);
-  const [savingCover, setSavingCover] = useState(false);
-  const coverInputRef = useRef<HTMLInputElement | null>(null);
 
   useEffect(() => {
     if (editingPlaylist) {
       setTitle(editingPlaylist.title);
       setDescription(editingPlaylist.description);
       setColor(editingPlaylist.color);
-      setPendingCoverFile(null);
-      setPreviewCoverUrl(null);
-      setRemoveCover(false);
-      setSavingCover(false);
     }
   }, [editingPlaylist]);
-
-  useEffect(() => {
-    return () => {
-      if (previewCoverUrl && previewCoverUrl.startsWith('blob:')) {
-        URL.revokeObjectURL(previewCoverUrl);
-      }
-    };
-  }, [previewCoverUrl]);
-
-  const handleSelectCoverFile = (file: File | null) => {
-    if (!file) return;
-    if (previewCoverUrl && previewCoverUrl.startsWith('blob:')) {
-      URL.revokeObjectURL(previewCoverUrl);
-    }
-    setPendingCoverFile(file);
-    setPreviewCoverUrl(URL.createObjectURL(file));
-    setRemoveCover(false);
-  };
-
-  const defaultCoverPreview = editingPlaylist
-    ? resolvePlaylistCover({ ...editingPlaylist, coverUrl: undefined }, getTrack)
-    : { variant: 'default' as const, imageUrl: undefined, mosaicTiles: undefined };
-
-  const activePreviewImageUrl = removeCover
-    ? defaultCoverPreview.imageUrl
-    : previewCoverUrl || editingPlaylist?.coverUrl || defaultCoverPreview.imageUrl;
-  const activePreviewVariant =
-    activePreviewImageUrl ? 'default' : defaultCoverPreview.variant;
-  const hasCustomCover = Boolean(previewCoverUrl || (!removeCover && editingPlaylist?.coverUrl));
 
   return (
     <>
@@ -127,90 +73,21 @@ export const ModalsAndToast: React.FC = () => {
 
             <form
               className="edit-playlist-form"
-              onSubmit={async (e) => {
+              onSubmit={(e) => {
                 e.preventDefault();
-                if (savingCover) return;
-                let coverPatch: string | null | undefined = undefined;
-                if (pendingCoverFile) {
-                  setSavingCover(true);
-                  const uploadedUrl = await uploadPlaylistCover(
-                    editingPlaylist.id,
-                    pendingCoverFile,
-                  );
-                  setSavingCover(false);
-                  if (uploadedUrl) {
-                    coverPatch = uploadedUrl;
-                  }
-                } else if (removeCover) {
-                  coverPatch = null;
-                }
-                updateCustomPlaylist(editingPlaylist.id, {
-                  title,
-                  description,
-                  color,
-                  coverUrl: coverPatch,
-                });
+                updateCustomPlaylist(editingPlaylist.id, { title, description, color });
                 setEditingPlaylistId(null);
               }}
             >
               <div className="edit-playlist-form__grid">
-                <div className="edit-playlist-cover-picker">
-                  <input
-                    ref={coverInputRef}
-                    type="file"
-                    accept="image/*"
-                    hidden
-                    onChange={(e) => {
-                      const f = e.target.files?.[0] || null;
-                      handleSelectCoverFile(f);
-                      e.target.value = '';
-                    }}
-                  />
-                  <button
-                    type="button"
-                    className="edit-playlist-cover-btn"
-                    onClick={() => coverInputRef.current?.click()}
-                    title="Choose a cover image"
-                  >
-                    <CoverArt
-                      variant={activePreviewVariant}
-                      imageUrl={activePreviewImageUrl}
-                      mosaicTiles={!activePreviewImageUrl ? defaultCoverPreview.mosaicTiles : undefined}
-                      color={color}
-                      secondaryColor="#161616"
-                      seed={editingPlaylist.patternSeed}
-                      title={!activePreviewImageUrl && activePreviewVariant === 'default' ? title : undefined}
-                      size={156}
-                      rounded="sm"
-                    />
-                    <span className="edit-playlist-cover-overlay">
-                      <EditPencilIcon size={22} />
-                      <span>Choose photo</span>
-                    </span>
-                  </button>
-                  <div className="edit-playlist-cover-actions">
-                    <button
-                      type="button"
-                      className="text-link-btn"
-                      onClick={() => coverInputRef.current?.click()}
-                    >
-                      {hasCustomCover ? 'Change photo' : 'Choose photo'}
-                    </button>
-                    {hasCustomCover && (
-                      <button
-                        type="button"
-                        className="text-link-btn"
-                        onClick={() => {
-                          setPendingCoverFile(null);
-                          setPreviewCoverUrl(null);
-                          setRemoveCover(true);
-                        }}
-                      >
-                        Reset to 2×2
-                      </button>
-                    )}
-                  </div>
-                </div>
+                <CoverArt
+                  color={color}
+                  secondaryColor="#161616"
+                  seed={editingPlaylist.patternSeed}
+                  title={title}
+                  size={156}
+                  rounded="sm"
+                />
 
                 <div className="edit-playlist-form__fields">
                   <label className="encore-field">
@@ -259,9 +136,8 @@ export const ModalsAndToast: React.FC = () => {
                   type="submit"
                   className="bright-white-pill"
                   data-testid="playlist-edit-details-save-button"
-                  disabled={savingCover}
                 >
-                  {savingCover ? 'Saving…' : 'Save'}
+                  Save
                 </button>
               </div>
             </form>
@@ -390,196 +266,6 @@ export const ModalsAndToast: React.FC = () => {
                   </ol>
                 </div>
               </div>
-            </div>
-          </div>
-        </div>
-      )}
-
-      {/* Delete Playlist Confirmation Modal */}
-      {deletingPlaylist && (
-        <div
-          className="modal-backdrop"
-          onClick={() => setDeletingPlaylistId(null)}
-          role="presentation"
-        >
-          <div
-            className="encore-modal encore-modal--confirm"
-            onClick={(e) => e.stopPropagation()}
-            role="alertdialog"
-            aria-modal="true"
-            aria-label={`Delete playlist ${deletingPlaylist.title}`}
-          >
-            <div className="encore-modal__header">
-              <h2>Delete from Your Library?</h2>
-              <button
-                type="button"
-                className="icon-ghost-btn"
-                onClick={() => setDeletingPlaylistId(null)}
-                aria-label="Cancel delete"
-              >
-                <CloseIcon size={16} />
-              </button>
-            </div>
-
-            <p className="confirm-modal__body">
-              This will delete <strong>{deletingPlaylist.title}</strong> from Your Library. Your
-              audio files will stay untouched in your library.
-            </p>
-
-            <div className="confirm-modal__footer">
-              <button
-                type="button"
-                className="pill-action-btn pill-action-btn--subtle"
-                onClick={() => setDeletingPlaylistId(null)}
-              >
-                Cancel
-              </button>
-              <button
-                type="button"
-                className="danger-pill-btn"
-                onClick={() => deleteCustomPlaylist(deletingPlaylist.id)}
-              >
-                Delete
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
-
-      {/* Equalizer Modal */}
-      {eqModalOpen && (
-        <div
-          className="modal-backdrop"
-          onClick={() => setEqModalOpen(false)}
-          role="presentation"
-        >
-          <div
-            className="encore-modal encore-modal--eq"
-            onClick={(e) => e.stopPropagation()}
-            role="dialog"
-            aria-modal="true"
-            aria-label="Audio Equalizer"
-          >
-            <div className="encore-modal__header">
-              <div className="eq-modal__title-row">
-                <h2>Equalizer</h2>
-                <button
-                  type="button"
-                  role="switch"
-                  aria-checked={eqEnabled}
-                  className={`eq-toggle ${eqEnabled ? 'is-on' : ''}`}
-                  onClick={() => setEqEnabled(!eqEnabled)}
-                >
-                  <span className="eq-toggle__thumb" />
-                </button>
-              </div>
-              <button
-                type="button"
-                className="icon-ghost-btn"
-                onClick={() => setEqModalOpen(false)}
-                aria-label="Close equalizer"
-              >
-                <CloseIcon size={16} />
-              </button>
-            </div>
-
-            <div className="eq-presets" role="group" aria-label="Equalizer presets">
-              {EQ_PRESETS.map((preset) => {
-                const active = eqPreset === preset.id && (preset.id === 'flat' ? !eqEnabled || eqPreset === 'flat' : eqEnabled);
-                return (
-                  <button
-                    key={preset.id}
-                    type="button"
-                    className={`encore-chip ${active ? 'is-active' : ''}`}
-                    onClick={() => selectEqPreset(preset.id)}
-                  >
-                    {preset.label}
-                  </button>
-                );
-              })}
-              {eqPreset === 'custom' && (
-                <span className="encore-chip is-active">Custom</span>
-              )}
-            </div>
-
-            {/* Smooth frequency response visual */}
-            <div className={`eq-curve-box ${!eqEnabled ? 'is-bypassed' : ''}`} aria-hidden="true">
-              <svg viewBox="0 0 300 72" width="100%" height="72" preserveAspectRatio="none">
-                <line x1="0" y1="36" x2="300" y2="36" stroke="rgba(255,255,255,0.14)" strokeDasharray="3 3" />
-                {(() => {
-                  const pts = EQ_BANDS.map((_, idx) => {
-                    const x = 24 + idx * 63;
-                    const db = eqEnabled ? eqBands[idx] ?? 0 : 0;
-                    const y = 36 - (db / 12) * 28;
-                    return { x, y };
-                  });
-                  const pathD = pts
-                    .map((pt, i) => {
-                      if (i === 0) return `M ${pt.x} ${pt.y}`;
-                      const prev = pts[i - 1];
-                      const cx = (prev.x + pt.x) / 2;
-                      return `C ${cx} ${prev.y}, ${cx} ${pt.y}, ${pt.x} ${pt.y}`;
-                    })
-                    .join(' ');
-                  const areaD = `${pathD} L ${pts[pts.length - 1].x} 72 L ${pts[0].x} 72 Z`;
-                  return (
-                    <>
-                      <path d={areaD} fill={eqEnabled ? 'rgba(30, 215, 96, 0.16)' : 'rgba(255,255,255,0.05)'} />
-                      <path
-                        d={pathD}
-                        fill="none"
-                        stroke={eqEnabled ? '#1ed760' : '#7c7c7c'}
-                        strokeWidth="2.5"
-                        strokeLinecap="round"
-                      />
-                      {pts.map((pt, i) => (
-                        <circle
-                          key={i}
-                          cx={pt.x}
-                          cy={pt.y}
-                          r="4"
-                          fill={eqEnabled ? '#1ed760' : '#7c7c7c'}
-                        />
-                      ))}
-                    </>
-                  );
-                })()}
-              </svg>
-            </div>
-
-            {/* 5-band vertical sliders */}
-            <div className={`eq-sliders-grid ${!eqEnabled ? 'is-bypassed' : ''}`}>
-              {EQ_BANDS.map((band, idx) => {
-                const db = eqBands[idx] ?? 0;
-                const displayDb = db > 0 ? `+${db}` : `${db}`;
-                return (
-                  <div key={band.freq} className="eq-band-col">
-                    <span className="eq-band-db">{displayDb} dB</span>
-                    <div className="eq-band-slider-wrap">
-                      <input
-                        type="range"
-                        min={-12}
-                        max={12}
-                        step={0.5}
-                        value={db}
-                        onChange={(e) => setEqBandGain(idx, Number(e.target.value))}
-                        className="eq-band-range"
-                        aria-label={`${band.label} gain`}
-                      />
-                    </div>
-                    <span className="eq-band-freq">{band.label}</span>
-                  </div>
-                );
-              })}
-            </div>
-
-            <div className="eq-modal__footer">
-              <button type="button" className="pill-action-btn pill-action-btn--subtle" onClick={resetEq}>
-                Reset to Flat
-              </button>
-              <button type="button" className="bright-white-pill" onClick={() => setEqModalOpen(false)}>
-                Done
-              </button>
             </div>
           </div>
         </div>

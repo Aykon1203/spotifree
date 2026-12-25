@@ -1,56 +1,5 @@
 import React from 'react';
 import { FolderIcon, HeartFilledIcon } from './Icons';
-import type { Playlist, Track } from '../types';
-
-export interface MosaicTile {
-  imageUrl?: string;
-  color: string;
-  secondaryColor?: string;
-}
-
-export function resolvePlaylistCover(
-  playlist: Playlist,
-  getTrack: (id: string) => Track | undefined,
-): {
-  variant: 'default' | 'mosaic';
-  imageUrl?: string;
-  mosaicTiles?: MosaicTile[];
-} {
-  if (playlist.coverUrl) {
-    return { variant: 'default', imageUrl: playlist.coverUrl };
-  }
-
-  const tracks = playlist.trackIds
-    .map((id) => getTrack(id))
-    .filter((t): t is Track => Boolean(t));
-
-  if (tracks.length === 1 && tracks[0].coverUrl) {
-    return { variant: 'default', imageUrl: tracks[0].coverUrl };
-  }
-
-  if (tracks.length >= 2) {
-    const firstFour = tracks.slice(0, 4);
-    const tiles: MosaicTile[] = [];
-    for (let i = 0; i < 4; i++) {
-      const trk = firstFour[i];
-      if (trk) {
-        tiles.push({
-          imageUrl: trk.coverUrl,
-          color: trk.color,
-          secondaryColor: trk.secondaryColor,
-        });
-      } else {
-        tiles.push({
-          color: '#242424',
-          secondaryColor: '#161616',
-        });
-      }
-    }
-    return { variant: 'mosaic', mosaicTiles: tiles };
-  }
-
-  return { variant: 'default' };
-}
 
 interface CoverArtProps {
   variant?: 'default' | 'liked' | 'local' | 'artist' | 'mosaic';
@@ -61,7 +10,6 @@ interface CoverArtProps {
   title?: string;
   subtitle?: string;
   mosaicColors?: string[];
-  mosaicTiles?: MosaicTile[];
   rounded?: 'sm' | 'md' | 'full';
   size?: number | string;
   className?: string;
@@ -76,7 +24,6 @@ export const CoverArt: React.FC<CoverArtProps> = ({
   title,
   subtitle,
   mosaicColors,
-  mosaicTiles,
   rounded = 'sm',
   size = '100%',
   className = '',
@@ -134,48 +81,6 @@ export const CoverArt: React.FC<CoverArtProps> = ({
         }}
       >
         <FolderIcon size={24} className="cover-art__center-icon" />
-      </div>
-    );
-  }
-
-  if (variant === 'mosaic' && mosaicTiles && mosaicTiles.length >= 4) {
-    return (
-      <div
-        className={`cover-art cover-art--mosaic ${className}`}
-        style={{
-          width: size,
-          height: size,
-          borderRadius,
-          display: 'grid',
-          gridTemplateColumns: '1fr 1fr',
-          gridTemplateRows: '1fr 1fr',
-          overflow: 'hidden',
-          backgroundColor: '#181818',
-        }}
-      >
-        {mosaicTiles.slice(0, 4).map((tile, idx) =>
-          tile.imageUrl ? (
-            <img
-              key={idx}
-              src={tile.imageUrl}
-              alt=""
-              loading="lazy"
-              style={{ width: '100%', height: '100%', objectFit: 'cover', display: 'block' }}
-            />
-          ) : (
-            <div
-              key={idx}
-              style={{
-                background: `linear-gradient(${120 + idx * 45}deg, ${tile.color}, ${tile.secondaryColor || '#121212'})`,
-                position: 'relative',
-              }}
-            >
-              <svg viewBox="0 0 40 40" width="100%" height="100%">
-                <circle cx={20} cy={20} r={8 + (idx % 3) * 3} fill="rgba(255,255,255,0.14)" />
-              </svg>
-            </div>
-          ),
-        )}
       </div>
     );
   }
