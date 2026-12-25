@@ -20,7 +20,7 @@ A 100% ad-free, clean-room web & mobile PWA music player built from static rever
 With SSH working on your Raspberry Pi 4B (32 GB microSD card, Raspberry Pi OS Lite 64-bit), run **one command from your laptop**:
 
 ```bash
-cd /home/aykon/EIGEN_PROJECTS/WEB/SpotiFree
+cd path/to/SpotiFree
 ./scripts/deploy-to-pi.sh <your-pi-user>@spotifree.local
 # (or use your Pi's IP, e.g. ./scripts/deploy-to-pi.sh pi@192.168.1.42)
 ```
