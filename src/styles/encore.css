@@ -2665,6 +2665,134 @@ button:disabled {
   gap: 4px;
 }
 
+/* External Speaker Volume Bar on Mobile Now Playing Sheet */
+.mobile-np-sheet__remote-volume {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 10px 12px;
+  margin-top: 8px;
+  border-radius: 12px;
+  background: rgba(0, 0, 0, 0.34);
+  border: 1px solid rgba(30, 215, 96, 0.25);
+}
+.mobile-np-sheet__remote-label {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 0.74rem;
+  font-weight: 700;
+  color: var(--text-bright-accent);
+}
+.mobile-np-sheet__remote-pct {
+  margin-left: auto;
+  color: rgba(255, 255, 255, 0.8);
+  font-variant-numeric: tabular-nums;
+}
+.mobile-np-sheet__volume-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.mobile-np-sheet__vol-btn,
+.mobile-np-sheet__vol-step {
+  width: 30px;
+  height: 30px;
+  border-radius: 50%;
+  border: none;
+  background: rgba(255, 255, 255, 0.1);
+  color: #ffffff;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 1rem;
+  font-weight: 700;
+  flex-shrink: 0;
+}
+.mobile-np-sheet__vol-btn:active,
+.mobile-np-sheet__vol-step:active {
+  background: rgba(255, 255, 255, 0.2);
+}
+
+/* Reorderable Queue Drag-and-Drop */
+.queue-reorder-list {
+  display: flex;
+  flex-direction: column;
+  position: relative;
+}
+.queue-drag-handle {
+  width: 28px;
+  height: 36px;
+  padding: 0;
+  border: none;
+  background: transparent;
+  color: var(--text-subdued);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  touch-action: none;
+  cursor: grab;
+  border-radius: 6px;
+  transition: color 0.12s ease, background-color 0.12s ease;
+}
+.queue-drag-handle:hover {
+  color: #ffffff;
+  background-color: rgba(255, 255, 255, 0.08);
+}
+.queue-drag-handle:active {
+  cursor: grabbing;
+  color: #1ed760;
+}
+.queue-row-slot {
+  position: relative;
+}
+.queue-row-slot.is-shifting {
+  transition: transform 0.18s cubic-bezier(0.22, 1, 0.36, 1);
+  will-change: transform;
+}
+.queue-row.is-dragging,
+.queue-row-slot.is-dragging {
+  position: relative;
+  z-index: 20;
+  background-color: #2b2b2b;
+  box-shadow: 0 12px 30px rgba(0, 0, 0, 0.7);
+  border-radius: 8px;
+  pointer-events: none;
+  will-change: transform;
+}
+
+/* Swipe right-to-left to remove from queue */
+.swipe-remove-backdrop {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  padding-right: 16px;
+  border-radius: 6px;
+  background-color: #9e1b26;
+  color: #ffffff;
+  transition: background-color 0.14s ease;
+  pointer-events: none;
+}
+.swipe-remove-backdrop.is-armed {
+  background-color: #e22134;
+  color: #ffffff;
+}
+.swipe-remove-backdrop__content {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 0.78rem;
+  font-weight: 700;
+  letter-spacing: 0.02em;
+  transform-origin: right center;
+}
+.swipe-remove-foreground.is-sliding {
+  background-color: #181818;
+}
+
 .track-context-menu {
   position: absolute;
   right: 0;

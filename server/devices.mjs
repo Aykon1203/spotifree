@@ -418,6 +418,11 @@ export function createDeviceManager({
           }
         }
       },
+      async getVolume(device) {
+        const sonos = await getSonosClient(device);
+        const v = await withTimeout(sonos.getVolume(), 2500, 'Sonos getVolume timeout');
+        return Number.isFinite(Number(v)) ? clamp(Number(v) / 100, 0, 1) : null;
+      },
       async control(device, action, value) {
         const sonos = await getSonosClient(device);
         switch (action) {
@@ -472,6 +477,7 @@ export function createDeviceManager({
           autoplay: true,
           currentTime: Math.max(0, Number(positionSec) || 0),
         };
+
         await withTimeout(
           new Promise((resolve, reject) => {
             player.load(media, options, (err, status) => {
@@ -482,6 +488,21 @@ export function createDeviceManager({
           CONTROL_TIMEOUT_MS,
           `Cast "${device.name}" failed to load track`,
         );
+      },
+      async getVolume(device) {
+        const { client } = await getCastSession(device);
+        const vol = await withTimeout(
+          new Promise((resolve, reject) => {
+            client.getVolume((err, res) => {
+              if (err) reject(err);
+              else resolve(res);
+            });
+          }),
+          2500,
+          'Cast getVolume timeout',
+        );
+        if (!vol) return null;
+        return vol.muted ? 0 : clamp(vol.level, 0, 1);
       },
       async control(device, action, value) {
         const { client, player } = await getCastSession(device);
@@ -602,17 +623,29 @@ export function createDeviceManager({
     }
 
     const streamInfo = buildTrackStreamInfo(entry);
+
     try {
       await adapter.transfer(device, streamInfo, positionSec);
       device.available = true;
       device.lastSeenMs = Date.now();
       activeDeviceId = target;
+
+      let currentVolume = null;
+      if (typeof adapter.getVolume === 'function') {
+        try {
+          currentVolume = await adapter.getVolume(device);
+        } catch {
+          // Non-fatal: keep client slider unchanged if speaker doesn't report volume
+        }
+      }
+
       return {
         ok: true,
         targetId: target,
         deviceName: device.name,
         streamUrl: streamInfo.streamUrl,
         positionSec: Math.max(0, Number(positionSec) || 0),
+        volume: currentVolume,
       };
     } catch (cause) {
       device.available = false;

@@ -23,6 +23,10 @@ export class SpotiFreeAudioEngine {
   private htmlAudio: HTMLAudioElement | null = null;
   private htmlSourceNode: MediaElementAudioSourceNode | null = null;
   private loadedAudioUrl = '';
+  private pendingSeekSec: number | null = null;
+  private stallRetryTimer: number | null = null;
+  private retryCount = 0;
+  private readonly maxRetries = 5;
 
   private currentTrack: Track | null = null;
   private isPlaying = false;
@@ -36,9 +40,14 @@ export class SpotiFreeAudioEngine {
   private nextNoteTime = 0;
   private timerId: number | null = null;
   private onEndedCallback: (() => void) | null = null;
+  private onPlayStateChangeCallback: ((playing: boolean) => void) | null = null;
 
   public setOnEnded(cb: () => void): void {
     this.onEndedCallback = cb;
+  }
+
+  public setOnPlayStateChange(cb: (playing: boolean) => void): void {
+    this.onPlayStateChangeCallback = cb;
   }
 
   private ensureContext(): AudioContext | null {
@@ -49,6 +58,15 @@ export class SpotiFreeAudioEngine {
 
     if (!this.ctx) {
       this.ctx = new AudioCtx();
+      this.ctx.addEventListener('statechange', () => {
+        if (
+          this.isPlaying &&
+          this.ctx &&
+          (this.ctx.state === 'suspended' || (this.ctx.state as string) === 'interrupted')
+        ) {
+          void this.ctx.resume().catch(() => {});
+        }
+      });
       this.inputNode = this.ctx.createGain();
       this.inputNode.gain.value = 1;
 
@@ -103,24 +121,75 @@ export class SpotiFreeAudioEngine {
     return this.ctx;
   }
 
-  public loadTrack(track: Track, autoPlay: boolean): void {
+  private clearStallRetry(): void {
+    if (this.stallRetryTimer !== null && typeof window !== 'undefined') {
+      window.clearTimeout(this.stallRetryTimer);
+      this.stallRetryTimer = null;
+    }
+  }
+
+  private scheduleStreamRecovery(delayMs = 1200): void {
+    if (!this.isPlaying || !this.currentTrack?.audioUrl || !this.htmlAudio) return;
+    if (this.retryCount >= this.maxRetries) return;
+    this.clearStallRetry();
+    this.stallRetryTimer = window.setTimeout(() => {
+      this.stallRetryTimer = null;
+      if (!this.isPlaying || !this.currentTrack?.audioUrl || !this.htmlAudio) return;
+      this.retryCount += 1;
+      const resumeAt = Math.max(0, this.htmlAudio.currentTime || this.positionSec);
+      this.positionSec = resumeAt;
+      this.pendingSeekSec = resumeAt > 0 ? resumeAt : null;
+
+      // Re-open the HTTP 206 audio stream cleanly from the interrupted timestamp
+      this.htmlAudio.src = this.currentTrack.audioUrl;
+      this.loadedAudioUrl = new URL(this.currentTrack.audioUrl, window.location.href).href;
+      this.htmlAudio.load();
+      void this.htmlAudio.play().catch(() => {
+        if (this.isPlaying && this.retryCount < this.maxRetries) {
+          this.scheduleStreamRecovery(Math.min(5000, delayMs * 1.6));
+        }
+      });
+    }, delayMs);
+  }
+
+  public loadTrack(track: Track, autoPlay: boolean, startAtSec?: number): void {
     const sameTrack = this.currentTrack?.id === track.id;
     this.stopScheduler();
+    this.clearStallRetry();
+    this.retryCount = 0;
 
-    if (this.htmlAudio && (!sameTrack || !track.audioUrl)) {
+    // Do NOT call htmlAudio.pause() when transitioning directly to the next track with autoPlay=true,
+    // otherwise Android/iOS drops background Media Session audio focus between tracks!
+    if (this.htmlAudio && (!autoPlay || !track.audioUrl)) {
       this.htmlAudio.pause();
     }
 
+    const requestedPos =
+      typeof startAtSec === 'number' && Number.isFinite(startAtSec) && startAtSec > 0
+        ? Math.max(0, track.durationSec > 0 ? Math.min(track.durationSec - 0.25, startAtSec) : startAtSec)
+        : 0;
+
     this.currentTrack = track;
     if (!sameTrack) {
-      this.positionSec = 0;
+      this.positionSec = requestedPos;
+      this.pendingSeekSec = requestedPos > 0 ? requestedPos : null;
       this.stepIndex = 0;
+    } else if (requestedPos > 0 && this.positionSec < 0.5) {
+      this.positionSec = requestedPos;
+      this.pendingSeekSec = requestedPos;
     }
 
     if (track.audioUrl) {
       this.setupHtmlAudio(track.audioUrl);
       if (this.htmlAudio && !sameTrack) {
-        this.htmlAudio.currentTime = 0;
+        if (this.htmlAudio.readyState >= 1) {
+          this.pendingSeekSec = null;
+          try {
+            this.htmlAudio.currentTime = requestedPos;
+          } catch {
+            this.pendingSeekSec = requestedPos > 0 ? requestedPos : null;
+          }
+        }
       }
     }
 
@@ -152,10 +221,71 @@ export class SpotiFreeAudioEngine {
   private setupHtmlAudio(url: string): void {
     if (typeof window === 'undefined') return;
     if (!this.htmlAudio) {
-      this.htmlAudio = new Audio();
-      this.htmlAudio.crossOrigin = 'anonymous';
+      // Mount a single persistent <audio> element in the DOM so mobile browsers keep the
+      // hardware media pipeline alive when the app is backgrounded or the screen turns off.
+      const el = document.createElement('audio');
+      el.preload = 'auto';
+      el.crossOrigin = 'anonymous';
+      el.setAttribute('playsinline', '');
+      el.setAttribute('webkit-playsinline', '');
+      el.style.display = 'none';
+      document.body?.appendChild(el);
+      this.htmlAudio = el;
+
+      this.htmlAudio.addEventListener('loadedmetadata', () => {
+        if (this.pendingSeekSec !== null && this.htmlAudio) {
+          const dur =
+            Number.isFinite(this.htmlAudio.duration) && this.htmlAudio.duration > 0
+              ? this.htmlAudio.duration
+              : this.currentTrack?.durationSec || this.pendingSeekSec;
+          const target = Math.max(0, Math.min(Math.max(0, dur - 0.25), this.pendingSeekSec));
+          this.pendingSeekSec = null;
+          this.positionSec = target;
+          try {
+            this.htmlAudio.currentTime = target;
+          } catch {
+            // Ignore seek before ready
+          }
+        }
+      });
+
+      this.htmlAudio.addEventListener('timeupdate', () => {
+        if (this.htmlAudio && this.pendingSeekSec === null && Number.isFinite(this.htmlAudio.currentTime)) {
+          this.positionSec = this.htmlAudio.currentTime;
+        }
+      });
+
+      this.htmlAudio.addEventListener('playing', () => {
+        this.retryCount = 0;
+        this.clearStallRetry();
+        if (!this.isPlaying) {
+          this.isPlaying = true;
+          this.onPlayStateChangeCallback?.(true);
+        }
+      });
+
+      this.htmlAudio.addEventListener('stalled', () => {
+        if (this.isPlaying) {
+          this.scheduleStreamRecovery(3000);
+        }
+      });
+
+      this.htmlAudio.addEventListener('waiting', () => {
+        if (this.isPlaying) {
+          this.scheduleStreamRecovery(5500);
+        }
+      });
+
+      this.htmlAudio.addEventListener('error', () => {
+        if (this.isPlaying) {
+          this.scheduleStreamRecovery(1500);
+        }
+      });
+
       this.htmlAudio.addEventListener('ended', () => {
+        this.clearStallRetry();
         this.isPlaying = false;
+        this.pendingSeekSec = null;
         this.onEndedCallback?.();
       });
     }
@@ -186,20 +316,38 @@ export class SpotiFreeAudioEngine {
 
   public play(): void {
     if (!this.currentTrack) return;
-    const ctx = this.ensureContext();
+    this.clearStallRetry();
     this.isPlaying = true;
     this.lastTickMs = performance.now();
 
     if (this.currentTrack.audioUrl && this.htmlAudio) {
+      // Avoid creating/resuming AudioContext on mobile unless EQ is active so the OS
+      // hardware media pipeline stays active indefinitely in the background.
+      if (this.htmlSourceNode || this.eqEnabled) {
+        this.ensureContext();
+      }
       this.connectHtmlAudioToGraph(this.eqEnabled);
       this.htmlAudio.volume = this.htmlSourceNode ? 1 : this.volume;
+      if (this.pendingSeekSec !== null && this.htmlAudio.readyState >= 1) {
+        const target = this.pendingSeekSec;
+        this.pendingSeekSec = null;
+        try {
+          this.htmlAudio.currentTime = target;
+        } catch {
+          // Will apply on metadata load
+        }
+      }
       void this.htmlAudio.play().catch(() => {
-        this.isPlaying = false;
+        if (this.isPlaying) {
+          this.scheduleStreamRecovery(700);
+        }
       });
-      this.startProgressLoop();
+      // Do NOT run the 25ms JS synth scheduler when playing real HTML5 audio (saves background CPU/battery)
+      this.stopScheduler();
       return;
     }
 
+    const ctx = this.ensureContext();
     if (ctx) {
       const sixteenthSec = 60 / this.currentTrack.bpm / 4;
       this.stepIndex = Math.floor(this.positionSec / sixteenthSec);
@@ -209,6 +357,7 @@ export class SpotiFreeAudioEngine {
   }
 
   public pause(): void {
+    this.clearStallRetry();
     this.isPlaying = false;
     if (this.htmlAudio && this.currentTrack?.audioUrl) {
       if (Number.isFinite(this.htmlAudio.currentTime)) {
@@ -225,7 +374,12 @@ export class SpotiFreeAudioEngine {
     this.positionSec = clamped;
 
     if (this.currentTrack.audioUrl && this.htmlAudio) {
-      this.htmlAudio.currentTime = clamped;
+      if (this.htmlAudio.readyState >= 1) {
+        this.pendingSeekSec = null;
+        this.htmlAudio.currentTime = clamped;
+      } else {
+        this.pendingSeekSec = clamped;
+      }
       return;
     }
 
@@ -247,6 +401,9 @@ export class SpotiFreeAudioEngine {
   }
 
   public getCurrentTime(): number {
+    if (this.pendingSeekSec !== null) {
+      return this.pendingSeekSec;
+    }
     if (this.currentTrack?.audioUrl && this.htmlAudio) {
       return this.htmlAudio.currentTime || this.positionSec;
     }

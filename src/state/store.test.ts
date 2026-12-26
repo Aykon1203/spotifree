@@ -7,6 +7,7 @@ import {
   buildPlaybackOrder,
   computeNextTrackOutcome,
   formatDuration,
+  reorderList,
   searchCatalog,
 } from './playerLogic.ts';
 
@@ -188,6 +189,15 @@ describe('SpotiFree playback, queue, and catalog search logic', () => {
     assert.equal(res.tracks[0].title, 'Night Drive');
     assert.ok(res.artists.some((a) => a.name === 'Local Artist'));
     assert.ok(res.playlists.some((p) => p.id === 'custom-1'));
+  });
+
+  it('reorders queue items accurately without mutating the original list', () => {
+    const orig = ['a', 'b', 'c', 'd'];
+    assert.deepEqual(reorderList(orig, 0, 2), ['b', 'c', 'a', 'd']);
+    assert.deepEqual(reorderList(orig, 3, 1), ['a', 'd', 'b', 'c']);
+    assert.deepEqual(reorderList(orig, 1, 1), orig);
+    assert.deepEqual(reorderList(orig, -1, 2), orig);
+    assert.deepEqual(orig, ['a', 'b', 'c', 'd']);
   });
 });
 

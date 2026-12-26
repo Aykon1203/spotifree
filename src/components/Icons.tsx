@@ -295,6 +295,18 @@ export const EqualizerSlidersIcon: React.FC<IconProps> = ({ size = 16, className
   </svg>
 );
 
+export const PlayNextIcon: React.FC<IconProps> = ({ size = 18, className }) => (
+  <svg width={size} height={size} viewBox="0 0 16 16" fill="currentColor" className={className} aria-hidden="true">
+    <path d="M1 2.25a.75.75 0 0 1 1.14-.64l4.5 2.75a.75.75 0 0 1 0 1.28l-4.5 2.75A.75.75 0 0 1 1 7.75v-5.5zm7.5.75H15v1.5H8.5V3zm0 3.5H15V8H8.5V6.5zM1 10.5h14V12H1v-1.5zm0 3.5h14v1.5H1V14z" />
+  </svg>
+);
+
+export const DragHandleIcon: React.FC<IconProps> = ({ size = 16, className }) => (
+  <svg width={size} height={size} viewBox="0 0 16 16" fill="currentColor" className={className} aria-hidden="true">
+    <path d="M2 4.25a.75.75 0 0 1 .75-.75h10.5a.75.75 0 0 1 0 1.5H2.75A.75.75 0 0 1 2 4.25zm0 3.75a.75.75 0 0 1 .75-.75h10.5a.75.75 0 0 1 0 1.5H2.75A.75.75 0 0 1 2 8zm0 3.75a.75.75 0 0 1 .75-.75h10.5a.75.75 0 0 1 0 1.5H2.75a.75.75 0 0 1-.75-.75z" />
+  </svg>
+);
+
 /**
  * Animated or static green equalizer bars matching xpui.spa/images/equaliser-green.svg
  */

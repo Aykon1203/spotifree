@@ -12,6 +12,22 @@ export function formatCompactNumber(num: number): string {
   return new Intl.NumberFormat('en-US').format(num);
 }
 
+export function reorderList<T>(items: T[], fromIndex: number, toIndex: number): T[] {
+  if (
+    fromIndex === toIndex ||
+    fromIndex < 0 ||
+    toIndex < 0 ||
+    fromIndex >= items.length ||
+    toIndex >= items.length
+  ) {
+    return items;
+  }
+  const copy = [...items];
+  const [moved] = copy.splice(fromIndex, 1);
+  copy.splice(toIndex, 0, moved);
+  return copy;
+}
+
 export function buildPlaybackOrder(
   trackIds: string[],
   currentTrackId: string,

@@ -6,6 +6,7 @@ import {
   LikedCheckIcon,
   LyricsMicIcon,
 } from './Icons';
+import { ReorderableQueueList } from './ReorderableQueueList';
 import { useSpotiFree } from '../state/store';
 import { RightPanelTab } from '../types';
 
@@ -30,6 +31,7 @@ export const RightSidebar: React.FC = () => {
     toggleFollowArtist,
     userQueue,
     upcomingContextIds,
+    reorderQueue,
     removeFromQueue,
     clearQueue,
     playTrack,
@@ -265,45 +267,16 @@ export const RightSidebar: React.FC = () => {
                     Clear queue
                   </button>
                 </div>
-                {userQueue.map((tid, idx) => {
-                  const trk = getTrack(tid);
-                  if (!trk) return null;
-                  return (
-                    <div key={`${tid}-${idx}`} className="queue-row">
-                      <button
-                        type="button"
-                        className="queue-row__play-area"
-                        onClick={() => {
-                          removeFromQueue(idx);
-                          playTrack(trk.id);
-                        }}
-                      >
-                        <CoverArt
-                          variant={trk.isLocalFile ? 'local' : 'default'}
-                          imageUrl={trk.coverUrl}
-                          color={trk.color}
-                          secondaryColor={trk.secondaryColor}
-                          seed={trk.bpm}
-                          size={42}
-                          rounded="sm"
-                        />
-                        <div className="queue-row__meta">
-                          <span className="queue-row__title">{trk.title}</span>
-                          <span className="queue-row__artist">{trk.artistName}</span>
-                        </div>
-                      </button>
-                      <button
-                        type="button"
-                        className="icon-ghost-btn icon-ghost-btn--sm"
-                        onClick={() => removeFromQueue(idx)}
-                        aria-label="Remove from queue"
-                        title="Remove from queue"
-                      >
-                        <CloseIcon size={13} />
-                      </button>
-                    </div>
-                  );
-                })}
+                <ReorderableQueueList
+                  trackIds={userQueue}
+                  getTrack={getTrack}
+                  onPlayQueued={(trackId, idx) => {
+                    removeFromQueue(idx);
+                    playTrack(trackId);
+                  }}
+                  onRemove={removeFromQueue}
+                  onReorder={reorderQueue}
+                />
               </div>
             )}
 

@@ -28,6 +28,7 @@ import {
   computeNextTrackOutcome,
   formatCompactNumber,
   formatDuration,
+  reorderList,
   searchCatalog,
 } from './playerLogic';
 
@@ -36,6 +37,7 @@ export {
   computeNextTrackOutcome,
   formatCompactNumber,
   formatDuration,
+  reorderList,
   searchCatalog,
 };
 
@@ -101,6 +103,46 @@ interface PersistedState {
 }
 
 const STORAGE_KEY = 'spotifree_xpui_state_v1';
+const PLAYBACK_POS_KEY = 'spotifree_playback_pos_v1';
+
+interface SavedPlaybackPosition {
+  trackId: string;
+  positionSec: number;
+}
+
+function loadSavedPlaybackPosition(): SavedPlaybackPosition | null {
+  if (typeof window === 'undefined') return null;
+  try {
+    const raw = window.localStorage.getItem(PLAYBACK_POS_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<SavedPlaybackPosition>;
+    if (
+      typeof parsed.trackId === 'string' &&
+      parsed.trackId &&
+      typeof parsed.positionSec === 'number' &&
+      Number.isFinite(parsed.positionSec) &&
+      parsed.positionSec > 0
+    ) {
+      return { trackId: parsed.trackId, positionSec: parsed.positionSec };
+    }
+  } catch {
+    // Ignore parse error
+  }
+  return null;
+}
+
+function savePlaybackPositionNow(trackId: string, positionSec: number): void {
+  if (typeof window === 'undefined' || !trackId) return;
+  try {
+    const safeSec = Number.isFinite(positionSec) && positionSec > 0 ? Math.round(positionSec * 10) / 10 : 0;
+    window.localStorage.setItem(
+      PLAYBACK_POS_KEY,
+      JSON.stringify({ trackId, positionSec: safeSec }),
+    );
+  } catch {
+    // Ignore quota errors
+  }
+}
 
 const DEFAULT_PERSISTED: PersistedState = {
   likedTrackIds: [],
@@ -227,6 +269,9 @@ export interface SpotiFreeContextValue {
   cycleRepeatMode: () => void;
   addToQueue: (trackId: string) => void;
   addTracksToQueue: (trackIds: string[]) => void;
+  playNext: (trackId: string) => void;
+  playTracksNext: (trackIds: string[]) => void;
+  reorderQueue: (fromIndex: number, toIndex: number) => void;
   removeFromQueue: (queueIndex: number) => void;
   clearQueue: () => void;
   sampleSpectrum: (target: Uint8Array<ArrayBuffer>) => boolean;
@@ -416,8 +461,22 @@ export const SpotiFreeProvider: React.FC<{ children: React.ReactNode }> = ({ chi
   const [contextLabel, setContextLabel] = useState<string>(initial.contextLabel);
   const [contextPath, setContextPath] = useState<string>(initial.contextPath);
 
+  const savedPosInitial = useMemo(() => loadSavedPlaybackPosition(), []);
+  const restoredPosAppliedRef = useRef<boolean>(false);
+  const latestPosRef = useRef<{ trackId: string; positionSec: number }>({
+    trackId: initial.currentTrackId,
+    positionSec:
+      savedPosInitial && savedPosInitial.trackId === initial.currentTrackId
+        ? savedPosInitial.positionSec
+        : 0,
+  });
+
   const [isPlaying, setIsPlaying] = useState<boolean>(false);
-  const [progressSec, setProgressSec] = useState<number>(0);
+  const [progressSec, setProgressSec] = useState<number>(() =>
+    savedPosInitial && savedPosInitial.trackId === initial.currentTrackId
+      ? savedPosInitial.positionSec
+      : 0,
+  );
   const [volume, setVolumeState] = useState<number>(initial.volume);
   const [isMuted, setIsMuted] = useState<boolean>(initial.isMuted);
   const [shuffle, setShuffle] = useState<boolean>(initial.shuffle);
@@ -514,6 +573,71 @@ export const SpotiFreeProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     () => (currentTrackId ? trackMap.get(currentTrackId) : undefined) || allTracks[0] || null,
     [trackMap, currentTrackId, allTracks],
   );
+
+  // Keep latest trackId + positionSec in ref for instant save on background/close,
+  // and preload saved timestamp into the audio engine once the saved track hydrates.
+  useEffect(() => {
+    const tid = currentTrack?.id || currentTrackId;
+    if (tid) {
+      latestPosRef.current = { trackId: tid, positionSec: progressSec };
+    }
+  }, [currentTrack?.id, currentTrackId, progressSec]);
+
+  useEffect(() => {
+    if (restoredPosAppliedRef.current || !currentTrack) return;
+    if (
+      savedPosInitial &&
+      savedPosInitial.trackId === currentTrack.id &&
+      savedPosInitial.positionSec > 0
+    ) {
+      const clamped =
+        currentTrack.durationSec > 0
+          ? Math.min(Math.max(0, currentTrack.durationSec - 1), savedPosInitial.positionSec)
+          : savedPosInitial.positionSec;
+      restoredPosAppliedRef.current = true;
+      setProgressSec(clamped);
+      engineRef.current?.loadTrack(currentTrack, false, clamped);
+    } else if (currentTrack) {
+      restoredPosAppliedRef.current = true;
+    }
+  }, [currentTrack, savedPosInitial]);
+
+  // Periodically save playback timestamp while playing (1x/sec) + immediately on pause/background/close
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const flushNow = () => {
+      if (!restoredPosAppliedRef.current) return;
+      const tid = latestPosRef.current.trackId;
+      if (!tid) return;
+      const liveSec =
+        isPlaying && activeDeviceId === 'local' && engineRef.current
+          ? engineRef.current.getCurrentTime()
+          : latestPosRef.current.positionSec;
+      savePlaybackPositionNow(tid, liveSec);
+    };
+
+    const onVisibilityChange = () => {
+      if (document.visibilityState === 'hidden') flushNow();
+    };
+
+    window.addEventListener('pagehide', flushNow);
+    window.addEventListener('beforeunload', flushNow);
+    document.addEventListener('visibilitychange', onVisibilityChange);
+
+    let intervalId: number | null = null;
+    if (isPlaying) {
+      intervalId = window.setInterval(flushNow, 1000);
+    } else {
+      flushNow();
+    }
+
+    return () => {
+      window.removeEventListener('pagehide', flushNow);
+      window.removeEventListener('beforeunload', flushNow);
+      document.removeEventListener('visibilitychange', onVisibilityChange);
+      if (intervalId !== null) window.clearInterval(intervalId);
+    };
+  }, [isPlaying, activeDeviceId]);
 
   // Reconcile persisted per-device queue & context once NAS & local tracks finish loading
   useEffect(() => {
@@ -814,42 +938,49 @@ export const SpotiFreeProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     [navigate],
   );
 
-  // Sync volume & equalizer to local audio engine (mute local when casting to external speaker)
+  // Keep local audio engine volume synced (muted whenever an external speaker is active)
   useEffect(() => {
-    if (activeDeviceId === 'local') {
-      engineRef.current?.setVolume(effectiveVolume);
-      return;
-    }
-    engineRef.current?.setVolume(0);
-    if (remoteVolumeTimerRef.current !== null) {
-      window.clearTimeout(remoteVolumeTimerRef.current);
-    }
-    remoteVolumeTimerRef.current = window.setTimeout(() => {
-      void fetch('/api/playback/control', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          targetId: activeDeviceId,
-          action: 'volume',
-          value: effectiveVolume,
-        }),
-      })
-        .then(async (res) => {
-          if (!res.ok) {
-            const data = (await res.json().catch(() => ({}))) as { error?: string };
-            showToast(data.error || 'Could not adjust speaker volume');
-          }
+    engineRef.current?.setVolume(activeDeviceId === 'local' ? effectiveVolume : 0);
+  }, [effectiveVolume, activeDeviceId]);
+
+  const scheduleRemoteVolume = useCallback(
+    (targetId: string, nextVol: number) => {
+      if (targetId === 'local') return;
+      if (remoteVolumeTimerRef.current !== null) {
+        window.clearTimeout(remoteVolumeTimerRef.current);
+      }
+      remoteVolumeTimerRef.current = window.setTimeout(() => {
+        remoteVolumeTimerRef.current = null;
+        void fetch('/api/playback/control', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            targetId,
+            action: 'volume',
+            value: Math.max(0, Math.min(1, nextVol)),
+          }),
         })
-        .catch(() => {
-          showToast('Speaker unreachable');
-        });
-    }, 120);
+          .then(async (res) => {
+            if (!res.ok) {
+              const data = (await res.json().catch(() => ({}))) as { error?: string };
+              showToast(data.error || 'Could not adjust speaker volume');
+            }
+          })
+          .catch(() => {
+            showToast('Speaker unreachable');
+          });
+      }, 90);
+    },
+    [showToast],
+  );
+
+  useEffect(() => {
     return () => {
       if (remoteVolumeTimerRef.current !== null) {
         window.clearTimeout(remoteVolumeTimerRef.current);
       }
     };
-  }, [effectiveVolume, activeDeviceId, showToast]);
+  }, []);
 
   const refreshDevices = useCallback(async (forceScan = false) => {
     setDevicesRefreshing(true);
@@ -888,22 +1019,30 @@ export const SpotiFreeProvider: React.FC<{ children: React.ReactNode }> = ({ chi
   }, [refreshDevices]);
 
   const sendRemoteTransfer = useCallback(
-    async (targetId: string, trackId: string, positionSec: number): Promise<boolean> => {
+    async (
+      targetId: string,
+      trackId: string,
+      positionSec: number,
+    ): Promise<{ ok: boolean; volume?: number | null }> => {
       try {
         const res = await fetch('/api/playback/transfer', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ targetId, trackId, positionSec }),
         });
-        const data = (await res.json().catch(() => ({}))) as { ok?: boolean; error?: string };
+        const data = (await res.json().catch(() => ({}))) as {
+          ok?: boolean;
+          volume?: number | null;
+          error?: string;
+        };
         if (!res.ok) {
           showToast(data.error || 'Could not transfer playback to speaker');
-          return false;
+          return { ok: false };
         }
-        return true;
+        return { ok: true, volume: typeof data.volume === 'number' ? data.volume : null };
       } catch {
         showToast('Could not reach SpotiFree server for device transfer');
-        return false;
+        return { ok: false };
       }
     },
     [showToast],
@@ -1179,16 +1318,43 @@ export const SpotiFreeProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     setInstallModalOpen(true);
   }, [deferredInstallPrompt]);
 
-  // Poll playback progress smoothly while playing (local engine or external speaker clock)
+  // Poll playback progress while visible (pause high-frequency UI timer when app is backgrounded
+  // so Android/iOS doesn't throttle or kill the background audio process for high CPU usage)
   useEffect(() => {
     if (!isPlaying) return;
     if (activeDeviceId === 'local') {
-      const id = window.setInterval(() => {
+      let id: number | null = null;
+      const syncNow = () => {
         if (engineRef.current) {
           setProgressSec(engineRef.current.getCurrentTime());
         }
-      }, 100);
-      return () => window.clearInterval(id);
+      };
+      const startTimer = () => {
+        if (id !== null) return;
+        syncNow();
+        id = window.setInterval(syncNow, 150);
+      };
+      const stopTimer = () => {
+        if (id !== null) {
+          window.clearInterval(id);
+          id = null;
+        }
+      };
+      const onVisibility = () => {
+        if (document.visibilityState === 'visible') {
+          startTimer();
+        } else {
+          stopTimer();
+        }
+      };
+      if (document.visibilityState === 'visible') {
+        startTimer();
+      }
+      document.addEventListener('visibilitychange', onVisibility);
+      return () => {
+        stopTimer();
+        document.removeEventListener('visibilitychange', onVisibility);
+      };
     }
 
     lastRemoteTickRef.current = performance.now();
@@ -1270,6 +1436,11 @@ export const SpotiFreeProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         advanceTrack(true);
       }
     });
+    engineRef.current?.setOnPlayStateChange((playing) => {
+      if (activeDeviceId === 'local') {
+        setIsPlaying(playing);
+      }
+    });
   }, [advanceTrack, activeDeviceId]);
 
   const playTrack = useCallback(
@@ -1288,8 +1459,9 @@ export const SpotiFreeProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         if (isPlaying) {
           engineRef.current?.pause();
           setIsPlaying(false);
+          savePlaybackPositionNow(target.id, engineRef.current?.getCurrentTime() ?? progressSec);
         } else {
-          engineRef.current?.loadTrack(target, true);
+          engineRef.current?.loadTrack(target, true, progressSec);
           setIsPlaying(true);
         }
         return;
@@ -1308,6 +1480,7 @@ export const SpotiFreeProvider: React.FC<{ children: React.ReactNode }> = ({ chi
 
       setCurrentTrackId(target.id);
       setProgressSec(0);
+      savePlaybackPositionNow(target.id, 0);
       recordPlayed(target.id);
 
       if (activeDeviceId !== 'local') {
@@ -1317,13 +1490,14 @@ export const SpotiFreeProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         return;
       }
 
-      engineRef.current?.loadTrack(target, true);
+      engineRef.current?.loadTrack(target, true, 0);
       setIsPlaying(true);
     },
     [
       trackMap,
       currentTrack,
       isPlaying,
+      progressSec,
       contextTrackIds,
       allTracks,
       shuffle,
@@ -1340,17 +1514,19 @@ export const SpotiFreeProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       engineRef.current?.pause();
       const nextPlaying = !isPlaying;
       setIsPlaying(nextPlaying);
+      savePlaybackPositionNow(currentTrack.id, progressSec);
       void sendRemoteControl(activeDeviceId, nextPlaying ? 'play' : 'pause');
       return;
     }
     if (isPlaying) {
       engineRef.current?.pause();
       setIsPlaying(false);
+      savePlaybackPositionNow(currentTrack.id, engineRef.current?.getCurrentTime() ?? progressSec);
     } else {
-      engineRef.current?.loadTrack(currentTrack, true);
+      engineRef.current?.loadTrack(currentTrack, true, progressSec);
       setIsPlaying(true);
     }
-  }, [isPlaying, currentTrack, activeDeviceId, sendRemoteControl]);
+  }, [isPlaying, currentTrack, progressSec, activeDeviceId, sendRemoteControl]);
 
   const skipNext = useCallback(() => {
     advanceTrack(false);
@@ -1406,6 +1582,7 @@ export const SpotiFreeProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     (sec: number) => {
       if (!currentTrack) return;
       setProgressSec(sec);
+      savePlaybackPositionNow(currentTrack.id, sec);
       if (activeDeviceId !== 'local') {
         void sendRemoteControl(activeDeviceId, 'seek', sec);
         return;
@@ -1415,15 +1592,27 @@ export const SpotiFreeProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     [currentTrack, activeDeviceId, sendRemoteControl],
   );
 
-  const setVolume = useCallback((vol: number) => {
-    const clamped = Math.max(0, Math.min(1, vol));
-    setVolumeState(clamped);
-    if (clamped > 0) setIsMuted(false);
-  }, []);
+  const setVolume = useCallback(
+    (vol: number) => {
+      const clamped = Math.max(0, Math.min(1, vol));
+      setVolumeState(clamped);
+      if (clamped > 0) setIsMuted(false);
+      if (activeDeviceId !== 'local') {
+        scheduleRemoteVolume(activeDeviceId, clamped);
+      }
+    },
+    [activeDeviceId, scheduleRemoteVolume],
+  );
 
   const toggleMute = useCallback(() => {
-    setIsMuted((m) => !m);
-  }, []);
+    setIsMuted((prevMuted) => {
+      const nextMuted = !prevMuted;
+      if (activeDeviceId !== 'local') {
+        scheduleRemoteVolume(activeDeviceId, nextMuted ? 0 : volume);
+      }
+      return nextMuted;
+    });
+  }, [activeDeviceId, volume, scheduleRemoteVolume]);
 
   const toggleShuffle = useCallback(() => {
     setShuffle((prev) => {
@@ -1471,6 +1660,32 @@ export const SpotiFreeProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     },
     [addToQueue, showToast],
   );
+
+  const playNext = useCallback(
+    (trackId: string) => {
+      const trk = trackMap.get(trackId);
+      setUserQueue((prev) => [trackId, ...prev]);
+      showToast(trk ? `Playing "${trk.title}" next` : 'Playing next');
+    },
+    [trackMap, showToast],
+  );
+
+  const playTracksNext = useCallback(
+    (trackIds: string[]) => {
+      if (trackIds.length === 0) return;
+      if (trackIds.length === 1) {
+        playNext(trackIds[0]);
+        return;
+      }
+      setUserQueue((prev) => [...trackIds, ...prev]);
+      showToast(`Playing ${trackIds.length} songs next`);
+    },
+    [playNext, showToast],
+  );
+
+  const reorderQueue = useCallback((fromIndex: number, toIndex: number) => {
+    setUserQueue((prev) => reorderList(prev, fromIndex, toIndex));
+  }, []);
 
   const removeFromQueue = useCallback((queueIndex: number) => {
     setUserQueue((prev) => prev.filter((_, i) => i !== queueIndex));
@@ -1969,11 +2184,15 @@ export const SpotiFreeProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         engineRef.current?.pause();
         engineRef.current?.setVolume(0);
 
-        const ok = await sendRemoteTransfer(targetId, currentTrack.id, pos);
-        if (ok) {
+        const result = await sendRemoteTransfer(targetId, currentTrack.id, pos);
+        if (result.ok) {
           setActiveDeviceId(targetId);
           setProgressSec(pos);
           setIsPlaying(true);
+          if (typeof result.volume === 'number') {
+            setVolumeState(result.volume);
+            setIsMuted(result.volume <= 0);
+          }
           showToast(`Playing on ${targetDevice?.name || targetId}`);
         } else if (activeDeviceId === 'local') {
           engineRef.current?.setVolume(effectiveVolume);
@@ -2286,6 +2505,9 @@ export const SpotiFreeProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     cycleRepeatMode,
     addToQueue,
     addTracksToQueue,
+    playNext,
+    playTracksNext,
+    reorderQueue,
     removeFromQueue,
     clearQueue,
     sampleSpectrum,

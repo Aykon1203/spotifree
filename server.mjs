@@ -1116,6 +1116,9 @@ const server = http.createServer(async (req, res) => {
   fs.createReadStream(filePath).pipe(res);
 });
 
+// Prevent Node from timing out long-lived audio streams on slow/backgrounded mobile connections
+server.requestTimeout = 0;
+
 server.listen(PORT, HOST, () => {
   const nets = os.networkInterfaces();
   const lanUrls = [];

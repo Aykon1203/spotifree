@@ -10,6 +10,7 @@ import {
   EqualizerSlidersIcon,
   LikedCheckIcon,
   ListViewIcon,
+  PlayNextIcon,
   PlusIcon,
   QueueIcon,
 } from './Icons';
@@ -42,6 +43,8 @@ export const TrackOptionsSheet: React.FC<TrackOptionsSheetProps> = ({
     setTracksLiked,
     addToQueue,
     addTracksToQueue,
+    playNext,
+    playTracksNext,
     allPlaylists,
     getTrack,
     addTrackToPlaylist,
@@ -369,6 +372,27 @@ export const TrackOptionsSheet: React.FC<TrackOptionsSheetProps> = ({
                     : allLiked
                       ? 'Remove from Liked Songs'
                       : 'Save to Liked Songs'}
+                </span>
+              </button>
+
+              <button
+                type="button"
+                className="options-sheet__row"
+                role="menuitem"
+                onClick={() => {
+                  if (isMulti) {
+                    playTracksNext(trackIds);
+                  } else {
+                    playNext(primaryTrack.id);
+                  }
+                  finishAction();
+                }}
+              >
+                <span className="options-sheet__row-icon">
+                  <PlayNextIcon size={19} />
+                </span>
+                <span className="options-sheet__row-label">
+                  {isMulti ? `Play ${activeTracks.length} songs next` : 'Play Next'}
                 </span>
               </button>
 

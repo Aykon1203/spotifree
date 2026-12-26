@@ -2,7 +2,6 @@ import React, { useRef, useState } from 'react';
 import { CoverArt } from './CoverArt';
 import {
   ChevronLeftIcon,
-  CloseIcon,
   DevicesIcon,
   EqualizerBars,
   FolderIcon,
@@ -20,8 +19,10 @@ import {
   ShuffleIcon,
   SkipBackIcon,
   SkipForwardIcon,
+  VolumeIcon,
 } from './Icons';
 import { formatDuration, useSpotiFree } from '../state/store';
+import { ReorderableQueueList } from './ReorderableQueueList';
 import { TrackOptionsSheet } from './TrackOptionsSheet';
 
 export const MobileChrome: React.FC = () => {
@@ -39,6 +40,9 @@ export const MobileChrome: React.FC = () => {
     skipNext,
     skipPrevious,
     seekTo,
+    effectiveVolume,
+    setVolume,
+    toggleMute,
     toggleShuffle,
     cycleRepeatMode,
     isTrackLiked,
@@ -52,6 +56,7 @@ export const MobileChrome: React.FC = () => {
     upcomingContextIds,
     getTrack,
     playTrack,
+    reorderQueue,
     removeFromQueue,
     clearQueue,
     devices,
@@ -344,44 +349,16 @@ export const MobileChrome: React.FC = () => {
                       Clear
                     </button>
                   </div>
-                  {userQueue.map((tid, idx) => {
-                    const trk = getTrack(tid);
-                    if (!trk) return null;
-                    return (
-                      <div key={`${tid}-${idx}`} className="queue-row">
-                        <button
-                          type="button"
-                          className="queue-row__play-area"
-                          onClick={() => {
-                            removeFromQueue(idx);
-                            playTrack(trk.id);
-                          }}
-                        >
-                          <CoverArt
-                            variant={trk.isLocalFile ? 'local' : 'default'}
-                            imageUrl={trk.coverUrl}
-                            color={trk.color}
-                            secondaryColor={trk.secondaryColor}
-                            seed={trk.bpm}
-                            size={42}
-                            rounded="sm"
-                          />
-                          <div className="queue-row__meta">
-                            <span className="queue-row__title">{trk.title}</span>
-                            <span className="queue-row__artist">{trk.artistName}</span>
-                          </div>
-                        </button>
-                        <button
-                          type="button"
-                          className="icon-ghost-btn icon-ghost-btn--sm"
-                          onClick={() => removeFromQueue(idx)}
-                          aria-label="Remove from queue"
-                        >
-                          <CloseIcon size={14} />
-                        </button>
-                      </div>
-                    );
-                  })}
+                  <ReorderableQueueList
+                    trackIds={userQueue}
+                    getTrack={getTrack}
+                    onPlayQueued={(trackId, idx) => {
+                      removeFromQueue(idx);
+                      playTrack(trackId);
+                    }}
+                    onRemove={removeFromQueue}
+                    onReorder={reorderQueue}
+                  />
                 </div>
               )}
 
@@ -528,6 +505,62 @@ export const MobileChrome: React.FC = () => {
               <RepeatIcon size={22} one={repeatMode === 'track'} />
             </button>
           </div>
+
+          {activeDeviceId !== 'local' && (
+            <div className="mobile-np-sheet__remote-volume" aria-label={`${activeDevice} volume`}>
+              <div className="mobile-np-sheet__remote-label">
+                <DevicesIcon size={13} className="text-accent" />
+                <span>{activeDevice}</span>
+                <span className="mobile-np-sheet__remote-pct">
+                  {Math.round(effectiveVolume * 100)}%
+                </span>
+              </div>
+              <div className="mobile-np-sheet__volume-row">
+                <button
+                  type="button"
+                  className="mobile-np-sheet__vol-btn"
+                  onClick={toggleMute}
+                  aria-label={effectiveVolume === 0 ? 'Unmute speaker' : 'Mute speaker'}
+                >
+                  <VolumeIcon size={17} level={effectiveVolume} />
+                </button>
+                <button
+                  type="button"
+                  className="mobile-np-sheet__vol-step"
+                  onClick={() => setVolume(Math.max(0, Math.round((effectiveVolume - 0.05) * 100) / 100))}
+                  aria-label="Volume down"
+                >
+                  −
+                </button>
+                <div className="encore-slider">
+                  <div className="encore-slider__track">
+                    <div
+                      className="encore-slider__fill"
+                      style={{ width: `${effectiveVolume * 100}%` }}
+                    />
+                  </div>
+                  <input
+                    type="range"
+                    min={0}
+                    max={1}
+                    step={0.01}
+                    value={effectiveVolume}
+                    onChange={(e) => setVolume(Number(e.target.value))}
+                    className="encore-slider__input"
+                    aria-label={`${activeDevice} volume`}
+                  />
+                </div>
+                <button
+                  type="button"
+                  className="mobile-np-sheet__vol-step"
+                  onClick={() => setVolume(Math.min(1, Math.round((effectiveVolume + 0.05) * 100) / 100))}
+                  aria-label="Volume up"
+                >
+                  +
+                </button>
+              </div>
+            </div>
+          )}
 
           <div className="mobile-np-sheet__bottom">
             <button
