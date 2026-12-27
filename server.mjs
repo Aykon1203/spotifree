@@ -1,3 +1,4 @@
+import { execFile } from 'node:child_process';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import http from 'node:http';
@@ -13,16 +14,126 @@ const HOST = process.env.HOST || '0.0.0.0';
 const MUSIC_DIR = path.resolve(process.env.MUSIC_DIR || path.join(os.homedir(), 'Music'));
 const DATA_DIR = path.join(MUSIC_DIR, '.spotifree');
 const COVERS_DIR = path.join(DATA_DIR, 'covers');
+const THUMBS_DIR = path.join(COVERS_DIR, 'thumbs');
 const LYRICS_CACHE_DIR = path.join(DATA_DIR, 'lyrics');
 const INDEX_CACHE_FILE = path.join(DATA_DIR, 'track-index.json');
 const SYNC_STATE_FILE = path.join(DATA_DIR, 'library-state.json');
+const LOUDNESS_CACHE_FILE = path.join(DATA_DIR, 'loudness-cache.json');
+const STATS_FILE = path.join(DATA_DIR, 'listening-stats.json');
+const TARGET_LUFS = -14;
+const MAX_STAT_EVENTS = 50000;
 const LRCLIB_BASE_URL = (process.env.LRCLIB_BASE_URL || 'https://lrclib.net').replace(/\/+$/, '');
 const NEGATIVE_LYRICS_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 const LYRICS_CACHE_VERSION = 2;
 const LYRICS_DURATION_TOLERANCE_SEC = 4;
 
 fs.mkdirSync(COVERS_DIR, { recursive: true });
+fs.mkdirSync(THUMBS_DIR, { recursive: true });
 fs.mkdirSync(LYRICS_CACHE_DIR, { recursive: true });
+
+const THUMB_SIZES = { sm: 160, md: 512 };
+let ffmpegChecked = false;
+let ffmpegAvailable = false;
+/** @type {Map<string, Promise<string | null>>} */
+const thumbInflight = new Map();
+
+function checkFfmpeg() {
+  if (ffmpegChecked) return Promise.resolve(ffmpegAvailable);
+  return new Promise((resolve) => {
+    execFile('ffmpeg', ['-version'], { timeout: 2500 }, (err) => {
+      ffmpegChecked = true;
+      ffmpegAvailable = !err;
+      resolve(ffmpegAvailable);
+    });
+  });
+}
+
+async function resolveCoverFile(srcPath, cacheKey, sizeParam) {
+  const px = THUMB_SIZES[sizeParam];
+  if (!px) return { path: srcPath, mime: null };
+  const safeKey = String(cacheKey).replace(/[^a-zA-Z0-9_-]/g, '');
+  const thumbPath = path.join(THUMBS_DIR, `${safeKey}-${sizeParam}.jpg`);
+
+  try {
+    const srcStat = fs.statSync(srcPath);
+    if (fs.existsSync(thumbPath)) {
+      const thumbStat = fs.statSync(thumbPath);
+      if (thumbStat.size > 0 && thumbStat.mtimeMs >= srcStat.mtimeMs) {
+        return { path: thumbPath, mime: 'image/jpeg' };
+      }
+    }
+  } catch {
+    return { path: srcPath, mime: null };
+  }
+
+  if (!(await checkFfmpeg())) {
+    return { path: srcPath, mime: null };
+  }
+
+  const inflightKey = `${safeKey}-${sizeParam}`;
+  let pending = thumbInflight.get(inflightKey);
+  if (!pending) {
+    const tmpPath = `${thumbPath}.${Date.now()}.tmp.jpg`;
+    pending = new Promise((resolve) => {
+      execFile(
+        'ffmpeg',
+        [
+          '-v',
+          'error',
+          '-y',
+          '-i',
+          srcPath,
+          '-vf',
+          `scale=${px}:${px}:force_original_aspect_ratio=increase,crop=${px}:${px}`,
+          '-frames:v',
+          '1',
+          '-q:v',
+          sizeParam === 'sm' ? '5' : '3',
+          tmpPath,
+        ],
+        { timeout: 6000 },
+        (err) => {
+          if (err || !fs.existsSync(tmpPath)) {
+            try {
+              if (fs.existsSync(tmpPath)) fs.unlinkSync(tmpPath);
+            } catch {
+              // Ignore
+            }
+            resolve(null);
+            return;
+          }
+          try {
+            fs.renameSync(tmpPath, thumbPath);
+            resolve(thumbPath);
+          } catch {
+            resolve(null);
+          }
+        },
+      );
+    }).finally(() => {
+      thumbInflight.delete(inflightKey);
+    });
+    thumbInflight.set(inflightKey, pending);
+  }
+
+  const generated = await pending;
+  if (generated && fs.existsSync(generated)) {
+    return { path: generated, mime: 'image/jpeg' };
+  }
+  return { path: srcPath, mime: null };
+}
+
+function clearCoverThumbs(cacheKey) {
+  const safeKey = String(cacheKey).replace(/[^a-zA-Z0-9_-]/g, '');
+  for (const sz of Object.keys(THUMB_SIZES)) {
+    const p = path.join(THUMBS_DIR, `${safeKey}-${sz}.jpg`);
+    try {
+      if (fs.existsSync(p)) fs.unlinkSync(p);
+    } catch {
+      // Ignore
+    }
+  }
+}
 
 const AUDIO_EXTENSIONS = new Set(['.mp3', '.flac', '.wav', '.ogg', '.m4a', '.aac', '.opus']);
 
@@ -62,6 +173,209 @@ const PALETTE = [
 
 /** @type {Map<string, any>} */
 const trackRegistry = new Map();
+
+function loadLoudnessCache() {
+  try {
+    if (fs.existsSync(LOUDNESS_CACHE_FILE)) {
+      return JSON.parse(fs.readFileSync(LOUDNESS_CACHE_FILE, 'utf8'));
+    }
+  } catch {
+    // Ignore corrupt cache
+  }
+  return {};
+}
+
+function saveLoudnessCache(cacheObj) {
+  try {
+    const tmp = `${LOUDNESS_CACHE_FILE}.tmp`;
+    fs.writeFileSync(tmp, JSON.stringify(cacheObj, null, 2));
+    fs.renameSync(tmp, LOUDNESS_CACHE_FILE);
+  } catch {
+    // Ignore disk write failure
+  }
+}
+
+function clampNormGainDb(db) {
+  if (!Number.isFinite(db)) return 0;
+  return Math.max(-12, Math.min(6, Math.round(db * 10) / 10));
+}
+
+function measureTrackLoudness(absPath) {
+  return new Promise((resolve) => {
+    execFile(
+      'ffmpeg',
+      ['-nostats', '-i', absPath, '-af', 'ebur128=framelog=quiet', '-f', 'null', '-'],
+      { timeout: 45000, maxBuffer: 4 * 1024 * 1024 },
+      (err, _stdout, stderr) => {
+        if (err && !stderr) return resolve(null);
+        const text = String(stderr || '');
+        const summaryIdx = text.lastIndexOf('Summary:');
+        const slice = summaryIdx >= 0 ? text.slice(summaryIdx) : text;
+        const match = slice.match(/\bI:\s*(-?\d+(?:\.\d+)?)\s*LUFS/i);
+        if (!match) return resolve(null);
+        const lufs = Number(match[1]);
+        if (!Number.isFinite(lufs) || lufs <= -65 || lufs > 5) return resolve(null);
+        resolve({
+          lufs: Math.round(lufs * 10) / 10,
+          normGainDb: clampNormGainDb(TARGET_LUFS - lufs),
+        });
+      },
+    );
+  });
+}
+
+let loudnessWorkerRunning = false;
+function enqueueLoudnessAnalysis() {
+  if (process.env.DISABLE_LOUDNESS_SCAN === '1' || loudnessWorkerRunning) return;
+  loudnessWorkerRunning = true;
+  void (async () => {
+    try {
+      if (!(await checkFfmpeg())) return;
+      const cache = loadLoudnessCache();
+      let dirty = 0;
+
+      for (const entry of Array.from(trackRegistry.values())) {
+        if (!entry?.absPath || !entry.relPath) continue;
+        const hit = cache[entry.relPath];
+        if (hit && hit.size === entry.bytes && hit.mtimeMs === entry.addedAtMs) {
+          entry.normGainDb = clampNormGainDb(hit.normGainDb);
+          continue;
+        }
+        const measured = await measureTrackLoudness(entry.absPath);
+        if (measured) {
+          entry.normGainDb = measured.normGainDb;
+          cache[entry.relPath] = {
+            size: entry.bytes,
+            mtimeMs: entry.addedAtMs,
+            lufs: measured.lufs,
+            normGainDb: measured.normGainDb,
+          };
+          dirty++;
+          if (dirty % 5 === 0) saveLoudnessCache(cache);
+        }
+        await new Promise((r) => setTimeout(r, 120));
+      }
+
+      if (dirty > 0) saveLoudnessCache(cache);
+    } finally {
+      loudnessWorkerRunning = false;
+    }
+  })();
+}
+
+function loadListeningEvents() {
+  try {
+    if (fs.existsSync(STATS_FILE)) {
+      const parsed = JSON.parse(fs.readFileSync(STATS_FILE, 'utf8'));
+      if (Array.isArray(parsed?.events)) return parsed.events;
+    }
+  } catch {
+    // Ignore parse error
+  }
+  return [];
+}
+
+function saveListeningEvents(events) {
+  try {
+    const trimmed = events.length > MAX_STAT_EVENTS ? events.slice(-MAX_STAT_EVENTS) : events;
+    const tmp = `${STATS_FILE}.tmp`;
+    fs.writeFileSync(tmp, JSON.stringify({ events: trimmed }));
+    fs.renameSync(tmp, STATS_FILE);
+  } catch {
+    // Ignore disk write failure
+  }
+}
+
+function aggregateListeningStats(events, range) {
+  const now = Date.now();
+  let cutoff = 0;
+  if (range === 'week') cutoff = now - 7 * 24 * 60 * 60 * 1000;
+  else if (range === 'month') cutoff = now - 30 * 24 * 60 * 60 * 1000;
+  else if (range === 'year') cutoff = new Date(new Date().getFullYear(), 0, 1).getTime();
+
+  const filtered = cutoff > 0 ? events.filter((e) => Number(e.ts || 0) >= cutoff) : events;
+
+  const trackStats = new Map();
+  const artistStats = new Map();
+  const activeDaySet = new Set();
+  const hourDistribution = new Array(24).fill(0);
+  let totalSeconds = 0;
+
+  for (const ev of filtered) {
+    const tid = String(ev.trackId || '');
+    if (!tid) continue;
+    const sec = Math.max(0, Math.min(3600, Number(ev.listenedSec) || 0));
+    totalSeconds += sec;
+
+    const reg = trackRegistry.get(tid);
+    const title = reg?.title || String(ev.title || 'Unknown Track');
+    const artistName = reg?.artistName || String(ev.artistName || 'Local Artist');
+
+    const prevT = trackStats.get(tid) || { trackId: tid, title, artistName, plays: 0, listenedSec: 0 };
+    prevT.plays += 1;
+    prevT.listenedSec += sec;
+    prevT.title = title;
+    prevT.artistName = artistName;
+    trackStats.set(tid, prevT);
+
+    const artistKey = artistName.trim().toLowerCase() || 'local artist';
+    const prevA = artistStats.get(artistKey) || { artistName, plays: 0, listenedSec: 0 };
+    prevA.plays += 1;
+    prevA.listenedSec += sec;
+    artistStats.set(artistKey, prevA);
+
+    const ts = Number(ev.ts || 0);
+    if (ts > 0) {
+      const d = new Date(ts);
+      activeDaySet.add(`${d.getFullYear()}-${d.getMonth() + 1}-${d.getDate()}`);
+      hourDistribution[d.getHours()] += 1;
+    }
+  }
+
+  const topTracks = Array.from(trackStats.values())
+    .sort((a, b) => b.plays - a.plays || b.listenedSec - a.listenedSec)
+    .slice(0, 15);
+  const topArtists = Array.from(artistStats.values())
+    .sort((a, b) => b.plays - a.plays || b.listenedSec - a.listenedSec)
+    .slice(0, 10);
+
+  let peakHour = 12;
+  let peakHourCount = -1;
+  for (let h = 0; h < 24; h++) {
+    if (hourDistribution[h] > peakHourCount) {
+      peakHourCount = hourDistribution[h];
+      peakHour = h;
+    }
+  }
+
+  const recentPlays = [...filtered]
+    .sort((a, b) => Number(b.ts || 0) - Number(a.ts || 0))
+    .slice(0, 30)
+    .map((ev) => {
+      const reg = trackRegistry.get(ev.trackId);
+      return {
+        trackId: ev.trackId,
+        title: reg?.title || ev.title || 'Unknown Track',
+        artistName: reg?.artistName || ev.artistName || 'Local Artist',
+        listenedSec: Number(ev.listenedSec) || 0,
+        ts: Number(ev.ts) || 0,
+      };
+    });
+
+  return {
+    range,
+    totalPlays: filtered.length,
+    totalSeconds: Math.round(totalSeconds),
+    uniqueTracks: trackStats.size,
+    uniqueArtists: artistStats.size,
+    activeDays: activeDaySet.size,
+    peakHour,
+    hourDistribution,
+    topTracks,
+    topArtists,
+    recentPlays,
+  };
+}
 
 function loadIndexCache() {
   try {
@@ -276,6 +590,7 @@ function walkAudioFiles(dir, rootDir, out = []) {
 
 function scanMusicDirectory() {
   const prevCache = loadIndexCache();
+  const loudnessCache = loadLoudnessCache();
   const nextCache = {};
   const files = walkAudioFiles(MUSIC_DIR, MUSIC_DIR);
 
@@ -334,10 +649,16 @@ function scanMusicDirectory() {
     }
 
     nextCache[relPath] = { size: stat.size, mtimeMs: stat.mtimeMs, record };
-    trackRegistry.set(trackId, { ...record, absPath });
+    const loudHit = loudnessCache[relPath];
+    const normGainDb =
+      loudHit && loudHit.size === stat.size && loudHit.mtimeMs === stat.mtimeMs
+        ? clampNormGainDb(loudHit.normGainDb)
+        : 0;
+    trackRegistry.set(trackId, { ...record, normGainDb, absPath });
   }
 
   saveIndexCache(nextCache);
+  enqueueLoudnessAnalysis();
   return Array.from(trackRegistry.values());
 }
 
@@ -420,6 +741,7 @@ function formatNasTrackForClient(entry) {
     bytes: entry.bytes,
     audioUrl: `/api/nas/stream/${entry.id}`,
     coverUrl: entry.coverExt ? `/api/nas/cover/${entry.id}` : undefined,
+    normGainDb: typeof entry.normGainDb === 'number' ? entry.normGainDb : 0,
   };
 }
 
@@ -823,7 +1145,7 @@ const server = http.createServer(async (req, res) => {
     }
   }
 
-  // --- 5. Serve Extracted Embedded Cover Art ---
+  // --- 5. Serve Extracted Embedded Cover Art (with optional cached ?size=sm|md thumbnails) ---
   if (req.method === 'GET' && pathname.startsWith('/api/nas/cover/')) {
     const id = pathname.slice('/api/nas/cover/'.length);
     const entry = trackRegistry.get(id);
@@ -836,11 +1158,13 @@ const server = http.createServer(async (req, res) => {
       res.writeHead(404);
       return res.end('No cover');
     }
+    const sizeParam = urlObj.searchParams.get('size') || '';
+    const resolved = await resolveCoverFile(coverPath, entry.id, sizeParam);
     res.writeHead(200, {
-      'Content-Type': MIME_TYPES[entry.coverExt] || 'image/jpeg',
+      'Content-Type': resolved.mime || MIME_TYPES[entry.coverExt] || 'image/jpeg',
       'Cache-Control': 'public, max-age=604800',
     });
-    return fs.createReadStream(coverPath).pipe(res);
+    return fs.createReadStream(resolved.path).pipe(res);
   }
 
   // --- 5b. Custom Playlist Cover Art Upload / Serve / Delete ---
@@ -866,14 +1190,17 @@ const server = http.createServer(async (req, res) => {
         res.writeHead(404);
         return res.end('No playlist cover');
       }
+      const sizeParam = urlObj.searchParams.get('size') || '';
+      const resolved = await resolveCoverFile(existing.path, `playlist-${safeId}`, sizeParam);
       res.writeHead(200, {
-        'Content-Type': MIME_TYPES[existing.ext] || 'image/jpeg',
+        'Content-Type': resolved.mime || MIME_TYPES[existing.ext] || 'image/jpeg',
         'Cache-Control': 'public, max-age=31536000, immutable',
       });
-      return fs.createReadStream(existing.path).pipe(res);
+      return fs.createReadStream(resolved.path).pipe(res);
     }
 
     if (req.method === 'DELETE') {
+      clearCoverThumbs(`playlist-${safeId}`);
       for (const ext of coverExts) {
         const p = path.join(COVERS_DIR, `playlist-${safeId}${ext}`);
         try {
@@ -921,6 +1248,7 @@ const server = http.createServer(async (req, res) => {
           const tmp = `${dest}.tmp`;
           fs.writeFileSync(tmp, Buffer.concat(chunks));
           fs.renameSync(tmp, dest);
+          clearCoverThumbs(`playlist-${safeId}`);
           sendJson(res, 200, {
             ok: true,
             coverUrl: `/api/nas/playlist-cover/${safeId}?v=${Date.now()}`,
@@ -1012,6 +1340,38 @@ const server = http.createServer(async (req, res) => {
       });
       return;
     }
+  }
+
+  // --- 7a. Listening Stats & SpotiFree Wrapped ---
+  if (req.method === 'POST' && pathname === '/api/nas/stats/play') {
+    try {
+      const payload = await readJsonBody(req, 64_000);
+      const trackId = String(payload.trackId || '').trim();
+      const listenedSec = Math.max(0, Math.min(3600, Math.round(Number(payload.listenedSec) || 0)));
+      if (!trackId || listenedSec < 10) {
+        return sendJson(res, 200, { ok: true, skipped: true });
+      }
+      const reg = trackRegistry.get(trackId);
+      const events = loadListeningEvents();
+      events.push({
+        trackId,
+        title: reg?.title || String(payload.title || 'Unknown Track').slice(0, 200),
+        artistName: reg?.artistName || String(payload.artistName || 'Local Artist').slice(0, 200),
+        listenedSec,
+        ts: Date.now(),
+      });
+      saveListeningEvents(events);
+      return sendJson(res, 200, { ok: true });
+    } catch (err) {
+      return sendJson(res, 400, { error: err?.message || 'Invalid stats payload' });
+    }
+  }
+
+  if (req.method === 'GET' && pathname === '/api/nas/stats') {
+    const rawRange = String(urlObj.searchParams.get('range') || 'all').toLowerCase();
+    const range = ['week', 'month', 'year', 'all'].includes(rawRange) ? rawRange : 'all';
+    const events = loadListeningEvents();
+    return sendJson(res, 200, aggregateListeningStats(events, range));
   }
 
   // --- 7b. Lyrics Lookup (Local Pi Cache v2 -> LRCLIB with strict ±4s matching + Negative Caching) ---

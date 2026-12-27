@@ -106,6 +106,10 @@ export function createDeviceManager({
   const discovered = new Map();
   /** @type {Map<string, { client: any, player: any }>} */
   const castSessions = new Map();
+  /** @type {Map<string, Promise<{ client: any, player: any }>>} */
+  const castConnectPromises = new Map();
+  /** @type {Map<string, { streamInfo: any, lastPosSec: number }>} */
+  const lastCastState = new Map();
 
   let activeDeviceId = 'local';
   let isRefreshing = false;
@@ -333,59 +337,160 @@ export function createDeviceManager({
     }
   }
 
+  function isCastTransportError(err) {
+    const msg = String(err?.message || err || '').toLowerCase();
+    return (
+      msg.includes('timeout') ||
+      msg.includes('timed out') ||
+      msg.includes('econn') ||
+      msg.includes('ehost') ||
+      msg.includes('epipe') ||
+      msg.includes('closed') ||
+      msg.includes('socket') ||
+      msg.includes('not connected')
+    );
+  }
+
+  async function hydrateCastMediaSession(player, device) {
+    if (!player) return false;
+    if (player.media?.currentSession?.mediaSessionId != null) {
+      return true;
+    }
+    try {
+      const status = await withTimeout(
+        new Promise((resolve, reject) => {
+          player.getStatus((err, res) => {
+            if (err) reject(err);
+            else resolve(res);
+          });
+        }),
+        4000,
+        `Cast "${device.name}" status timeout`,
+      );
+      if (status && status.mediaSessionId != null) {
+        if (player.media) {
+          player.media.currentSession = status;
+        }
+        return true;
+      }
+      return false;
+    } catch {
+      return false;
+    }
+  }
+
   async function getCastSession(device) {
     const existing = castSessions.get(device.id);
     if (existing?.client && existing?.player) {
       return existing;
+    }
+    const inflight = castConnectPromises.get(device.id);
+    if (inflight) {
+      return inflight;
     }
     const castMod = await loadCast();
     if (!castMod?.Client || !castMod?.DefaultMediaReceiver) {
       throw new Error('Google Cast driver is not available');
     }
 
-    return withTimeout(
+    const connectPromise = withTimeout(
       new Promise((resolve, reject) => {
         const client = new castMod.Client();
         let settled = false;
 
-        client.on('error', (err) => {
+        const fail = (err) => {
           closeCastSession(device.id);
+          try {
+            client.close();
+          } catch {
+            // Ignore
+          }
           if (!settled) {
             settled = true;
             reject(err instanceof Error ? err : new Error(String(err)));
           }
-        });
+        };
+
+        client.on('error', fail);
 
         client.on('close', () => {
-          castSessions.delete(device.id);
+          if (castSessions.get(device.id)?.client === client) {
+            castSessions.delete(device.id);
+          }
         });
 
-        client.connect({ host: device.host, port: device.port || 8009 }, () => {
-          client.launch(castMod.DefaultMediaReceiver, (launchErr, player) => {
-            if (launchErr || !player) {
-              try {
-                client.close();
-              } catch {
-                // Ignore
-              }
-              if (!settled) {
-                settled = true;
-                reject(launchErr || new Error('Failed to launch Cast receiver'));
-              }
-              return;
+        const onPlayerReady = (playerErr, player, joinedExisting) => {
+          if (playerErr || !player) {
+            fail(playerErr || new Error('Failed to launch Cast receiver'));
+            return;
+          }
+          player.on?.('close', () => {
+            if (castSessions.get(device.id)?.player === player) {
+              castSessions.delete(device.id);
             }
-            const sess = { client, player };
-            castSessions.set(device.id, sess);
+          });
+          const sess = { client, player };
+          castSessions.set(device.id, sess);
+
+          const finish = () => {
             if (!settled) {
               settled = true;
               resolve(sess);
             }
-          });
+          };
+
+          if (joinedExisting) {
+            // Populate mediaSessionId immediately after joining an active receiver
+            player.getStatus((_statusErr, status) => {
+              if (status && status.mediaSessionId != null && player.media) {
+                player.media.currentSession = status;
+              }
+              finish();
+            });
+          } else {
+            finish();
+          }
+        };
+
+        client.connect({ host: device.host, port: device.port || 8009 }, () => {
+          // Prefer joining an already-running DefaultMediaReceiver session so we don't reset playback
+          if (typeof client.getSessions === 'function' && typeof client.join === 'function') {
+            client.getSessions((sessErr, sessions) => {
+              const running =
+                !sessErr && Array.isArray(sessions)
+                  ? sessions.find((s) => s?.appId === castMod.DefaultMediaReceiver.APP_ID)
+                  : null;
+              if (running) {
+                client.join(running, castMod.DefaultMediaReceiver, (joinErr, player) => {
+                  if (!joinErr && player) {
+                    onPlayerReady(null, player, true);
+                  } else {
+                    client.launch(castMod.DefaultMediaReceiver, (lErr, p) =>
+                      onPlayerReady(lErr, p, false),
+                    );
+                  }
+                });
+                return;
+              }
+              client.launch(castMod.DefaultMediaReceiver, (lErr, p) =>
+                onPlayerReady(lErr, p, false),
+              );
+            });
+          } else {
+            client.launch(castMod.DefaultMediaReceiver, (lErr, p) =>
+              onPlayerReady(lErr, p, false),
+            );
+          }
         });
       }),
       CONTROL_TIMEOUT_MS,
       `Timed out connecting to ${device.name}`,
-    );
+    ).finally(() => {
+      castConnectPromises.delete(device.id);
+    });
+
+    castConnectPromises.set(device.id, connectPromise);
+    return connectPromise;
   }
 
   async function getSonosClient(device) {
@@ -473,21 +578,32 @@ export function createDeviceManager({
             images: streamInfo.coverUrl ? [{ url: streamInfo.coverUrl }] : [],
           },
         };
+        const startSec = Math.max(0, Number(positionSec) || 0);
         const options = {
           autoplay: true,
-          currentTime: Math.max(0, Number(positionSec) || 0),
+          currentTime: startSec,
         };
 
-        await withTimeout(
+        const status = await withTimeout(
           new Promise((resolve, reject) => {
-            player.load(media, options, (err, status) => {
+            player.load(media, options, (err, st) => {
               if (err) reject(err);
-              else resolve(status);
+              else resolve(st);
             });
           }),
           CONTROL_TIMEOUT_MS,
           `Cast "${device.name}" failed to load track`,
         );
+
+        // castv2-client's MediaController.load() does NOT store status on currentSession;
+        // populate it immediately so subsequent pause/play/seek calls always have mediaSessionId.
+        if (status && status.mediaSessionId != null && player.media) {
+          player.media.currentSession = status;
+        } else {
+          await hydrateCastMediaSession(player, device);
+        }
+
+        lastCastState.set(device.id, { streamInfo, lastPosSec: startSec });
       },
       async getVolume(device) {
         const { client } = await getCastSession(device);
@@ -510,24 +626,75 @@ export function createDeviceManager({
           withTimeout(
             new Promise((resolve, reject) => {
               player[method](...args, (err, status) => {
-                if (err) reject(err);
-                else resolve(status);
+                if (err) {
+                  reject(err);
+                } else {
+                  if (status && status.mediaSessionId != null && player.media) {
+                    player.media.currentSession = status;
+                  }
+                  resolve(status);
+                }
               });
             }),
             CONTROL_TIMEOUT_MS,
             `Cast "${device.name}" ${method} failed`,
           );
 
+        const runMediaCommand = async (method, ...args) => {
+          const hasSession = await hydrateCastMediaSession(player, device);
+          if (!hasSession) {
+            if (method === 'pause') {
+              // Receiver has no active media session; already paused/idle
+              return;
+            }
+            const last = lastCastState.get(device.id);
+            if (last?.streamInfo) {
+              const targetSec = method === 'seek' ? Math.max(0, Number(args[0]) || 0) : last.lastPosSec;
+              await defaultAdapters.cast.transfer(device, last.streamInfo, targetSec);
+              return;
+            }
+            throw new Error('No active media session on TV');
+          }
+
+          try {
+            await callPlayer(method, ...args);
+          } catch (firstErr) {
+            // If session ID went stale between commands, refresh via getStatus and retry once
+            if (player.media) {
+              player.media.currentSession = null;
+            }
+            const refreshed = await hydrateCastMediaSession(player, device);
+            if (refreshed) {
+              await callPlayer(method, ...args);
+              return;
+            }
+            if (method === 'pause') {
+              return;
+            }
+            const last = lastCastState.get(device.id);
+            if (last?.streamInfo && (method === 'seek' || method === 'play')) {
+              const targetSec = method === 'seek' ? Math.max(0, Number(args[0]) || 0) : last.lastPosSec;
+              await defaultAdapters.cast.transfer(device, last.streamInfo, targetSec);
+              return;
+            }
+            throw firstErr;
+          }
+        };
+
         switch (action) {
           case 'play':
-            await callPlayer('play');
+            await runMediaCommand('play');
             return;
           case 'pause':
-            await callPlayer('pause');
+            await runMediaCommand('pause');
             return;
-          case 'seek':
-            await callPlayer('seek', Math.max(0, Number(value) || 0));
+          case 'seek': {
+            const targetSec = Math.max(0, Number(value) || 0);
+            const last = lastCastState.get(device.id);
+            if (last) last.lastPosSec = targetSec;
+            await runMediaCommand('seek', targetSec);
             return;
+          }
           case 'volume': {
             const level = clamp(value, 0, 1);
             await withTimeout(
@@ -692,8 +859,12 @@ export function createDeviceManager({
       device.lastSeenMs = Date.now();
       return { ok: true, targetId: target, action: act, value };
     } catch (cause) {
-      device.available = false;
-      if (device.type === 'cast') closeCastSession(device.id);
+      if (device.type === 'cast' && isCastTransportError(cause)) {
+        device.available = false;
+        closeCastSession(device.id);
+      } else if (device.type !== 'cast') {
+        device.available = false;
+      }
       const err = new Error(
         `Could not control "${device.name}": ${cause?.message || 'speaker unreachable'}`,
       );

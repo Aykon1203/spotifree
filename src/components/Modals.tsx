@@ -3,6 +3,7 @@ import { CoverArt, resolvePlaylistCover } from './CoverArt';
 import { CloseIcon, EditPencilIcon } from './Icons';
 import { EQ_BANDS, EQ_PRESETS } from '../audio/eqPresets';
 import { useSpotiFree } from '../state/store';
+import { WrappedModal } from './WrappedModal';
 
 const COLOR_SWATCHES = [
   '#1db954',
@@ -41,6 +42,12 @@ export const ModalsAndToast: React.FC = () => {
     selectEqPreset,
     setEqBandGain,
     resetEq,
+    normalizeVolume,
+    setNormalizeVolume,
+    crossfadeSec,
+    setCrossfadeSec,
+    pendingDuplicateAdd,
+    resolveDuplicateAdd,
     toastMessage,
   } = useSpotiFree();
 
@@ -446,7 +453,78 @@ export const ModalsAndToast: React.FC = () => {
         </div>
       )}
 
-      {/* Equalizer Modal */}
+      {/* Duplicate Song in Playlist Confirmation Modal */}
+      {pendingDuplicateAdd && (
+        <div
+          className="modal-backdrop"
+          onClick={() => resolveDuplicateAdd('cancel')}
+          role="presentation"
+        >
+          <div
+            className="encore-modal encore-modal--confirm"
+            onClick={(e) => e.stopPropagation()}
+            role="dialog"
+            aria-modal="true"
+            aria-label="Duplicate song warning"
+          >
+            <div className="encore-modal__header">
+              <h2>Already added</h2>
+              <button
+                type="button"
+                className="icon-ghost-btn"
+                onClick={() => resolveDuplicateAdd('cancel')}
+                aria-label="Cancel"
+              >
+                <CloseIcon size={16} />
+              </button>
+            </div>
+            <p className="confirm-modal__body">
+              {pendingDuplicateAdd.trackIds.length === 1 ? (
+                <>
+                  <strong>
+                    {getTrack(pendingDuplicateAdd.trackIds[0])?.title || 'This song'}
+                  </strong>{' '}
+                  is already in <strong>{pendingDuplicateAdd.playlistTitle}</strong>. Add it
+                  anyway?
+                </>
+              ) : (
+                <>
+                  <strong>{pendingDuplicateAdd.duplicateIds.length}</strong> of{' '}
+                  <strong>{pendingDuplicateAdd.trackIds.length}</strong> selected songs are already
+                  in <strong>{pendingDuplicateAdd.playlistTitle}</strong>.
+                </>
+              )}
+            </p>
+            <div className="confirm-modal__actions">
+              <button
+                type="button"
+                className="pill-action-btn pill-action-btn--subtle"
+                onClick={() => resolveDuplicateAdd('cancel')}
+              >
+                Cancel
+              </button>
+              {pendingDuplicateAdd.newIds.length > 0 && (
+                <button
+                  type="button"
+                  className="pill-action-btn"
+                  onClick={() => resolveDuplicateAdd('new-only')}
+                >
+                  Add {pendingDuplicateAdd.newIds.length} new only
+                </button>
+              )}
+              <button
+                type="button"
+                className="bright-white-pill"
+                onClick={() => resolveDuplicateAdd('add-all')}
+              >
+                Add anyway
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Equalizer & Playback Audio Settings Modal */}
       {eqModalOpen && (
         <div
           className="modal-backdrop"
@@ -573,6 +651,57 @@ export const ModalsAndToast: React.FC = () => {
               })}
             </div>
 
+            {/* Playback Audio Enhancements: Volume Normalization + Crossfade */}
+            <div className="audio-settings-group">
+              <div className="audio-setting-row">
+                <div className="audio-setting-row__text">
+                  <strong>Volume Normalization</strong>
+                  <span>Keep quiet &amp; loud songs at an even volume (-14 LUFS)</span>
+                </div>
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={normalizeVolume}
+                  className={`eq-toggle ${normalizeVolume ? 'is-on' : ''}`}
+                  onClick={() => setNormalizeVolume(!normalizeVolume)}
+                >
+                  <span className="eq-toggle__thumb" />
+                </button>
+              </div>
+
+              <div className="audio-setting-row audio-setting-row--col">
+                <div className="audio-setting-row__head">
+                  <strong>Crossfade</strong>
+                  <span className="audio-setting-row__val">
+                    {crossfadeSec === 0 ? 'Off' : `${crossfadeSec}s`}
+                  </span>
+                </div>
+                <div className="encore-slider">
+                  <div className="encore-slider__track">
+                    <div
+                      className="encore-slider__fill"
+                      style={{ width: `${(crossfadeSec / 12) * 100}%` }}
+                    />
+                  </div>
+                  <input
+                    type="range"
+                    min={0}
+                    max={12}
+                    step={1}
+                    value={crossfadeSec}
+                    onChange={(e) => setCrossfadeSec(Number(e.target.value))}
+                    className="encore-slider__input"
+                    aria-label="Crossfade duration in seconds"
+                  />
+                </div>
+                <div className="audio-setting-row__scale">
+                  <span>Off</span>
+                  <span>6s</span>
+                  <span>12s</span>
+                </div>
+              </div>
+            </div>
+
             <div className="eq-modal__footer">
               <button type="button" className="pill-action-btn pill-action-btn--subtle" onClick={resetEq}>
                 Reset to Flat
@@ -584,6 +713,9 @@ export const ModalsAndToast: React.FC = () => {
           </div>
         </div>
       )}
+
+      {/* SpotiFree Wrapped Story Modal */}
+      <WrappedModal />
 
       {/* Encore Floating Toast Notification */}
       {toastMessage && (

@@ -48,6 +48,7 @@ export interface Track {
   lyrics: LyricLine[];
   audioUrl?: string;
   coverUrl?: string;
+  normGainDb?: number;
   isLocalFile?: boolean;
   isNasTrack?: boolean;
 }
@@ -120,3 +121,40 @@ export type LibrarySort = 'recents' | 'added' | 'alphabetical' | 'creator';
 export type LibraryViewMode = 'list' | 'compact' | 'grid';
 export type HomeFeedChip = 'all' | 'music' | 'playlists';
 export type SearchCategoryChip = 'all' | 'tracks' | 'artists' | 'albums' | 'playlists';
+export type ListeningStatsRange = 'week' | 'month' | 'year' | 'all';
+
+export interface ListeningStatTrack {
+  trackId: string;
+  title: string;
+  artistName: string;
+  plays: number;
+  listenedSec: number;
+}
+
+export interface ListeningStatArtist {
+  artistName: string;
+  plays: number;
+  listenedSec: number;
+}
+
+export interface ListeningPlayEvent {
+  trackId: string;
+  title: string;
+  artistName: string;
+  listenedSec: number;
+  ts: number;
+}
+
+export interface ListeningStatsSummary {
+  range: ListeningStatsRange;
+  totalPlays: number;
+  totalSeconds: number;
+  uniqueTracks: number;
+  uniqueArtists: number;
+  activeDays: number;
+  peakHour: number;
+  hourDistribution: number[];
+  topTracks: ListeningStatTrack[];
+  topArtists: ListeningStatArtist[];
+  recentPlays: ListeningPlayEvent[];
+}

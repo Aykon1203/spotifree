@@ -2,6 +2,14 @@ import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import type { Album, Artist, Playlist, Track } from '../types.ts';
 import { EQ_BANDS, EQ_PRESETS, clampEqGain, getPresetGains } from '../audio/eqPresets.ts';
+import {
+  aggregateLocalStats,
+  clampCrossfadeSec,
+  clampNormGainDb,
+  computeWrappedPersona,
+  gainDbToLinear,
+  partitionDuplicateTrackIds,
+} from './statsLogic.ts';
 import { getActiveLyricIndex, parseLrc, splitPlainLyrics } from './lyricsLogic.ts';
 import {
   buildPlaybackOrder,
@@ -251,5 +259,44 @@ describe('SpotiFree 5-band equalizer presets', () => {
     assert.equal(clampEqGain(19), 12);
     assert.equal(clampEqGain(-25), -12);
     assert.equal(clampEqGain(3.3), 3.5);
+  });
+});
+
+describe('SpotiFree normalization, crossfade, duplicate detection, and stats', () => {
+  it('clamps loudness gain to [-12, +6] dB and converts to linear amplitude', () => {
+    assert.equal(clampNormGainDb(-20), -12);
+    assert.equal(clampNormGainDb(12), 6);
+    assert.equal(clampNormGainDb(-6), -6);
+    assert.ok(Math.abs(gainDbToLinear(0) - 1) < 0.001);
+    assert.ok(Math.abs(gainDbToLinear(-6) - 0.5012) < 0.01);
+    assert.equal(clampCrossfadeSec(-3), 0);
+    assert.equal(clampCrossfadeSec(18), 12);
+    assert.equal(clampCrossfadeSec(5.6), 6);
+  });
+
+  it('partitions duplicate and newly added track IDs for playlist warnings', () => {
+    const res = partitionDuplicateTrackIds(['a', 'b', 'c'], ['b', 'd', 'a', 'e']);
+    assert.deepEqual(res.duplicates, ['b', 'a']);
+    assert.deepEqual(res.uniqueNew, ['d', 'e']);
+  });
+
+  it('aggregates listening stats by range and computes a Wrapped persona', () => {
+    const now = new Date('2026-12-26T23:30:00Z').getTime();
+    const events = [
+      { trackId: 't1', title: 'Track 1', artistName: 'Artist A', listenedSec: 200, ts: now - 1000 },
+      { trackId: 't1', title: 'Track 1', artistName: 'Artist A', listenedSec: 210, ts: now - 3600 * 1000 },
+      { trackId: 't2', title: 'Track 2', artistName: 'Artist B', listenedSec: 180, ts: now - 40 * 86400 * 1000 },
+    ];
+    const week = aggregateLocalStats(events, 'week', now);
+    assert.equal(week.totalPlays, 2);
+    assert.equal(week.topTracks[0].trackId, 't1');
+    assert.equal(week.topTracks[0].plays, 2);
+
+    const all = aggregateLocalStats(events, 'all', now);
+    assert.equal(all.totalPlays, 3);
+    assert.equal(all.uniqueTracks, 2);
+    assert.equal(all.uniqueArtists, 2);
+    const persona = computeWrappedPersona(all);
+    assert.ok(persona.title.length > 0 && persona.tagline.length > 0);
   });
 });

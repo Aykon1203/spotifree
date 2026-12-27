@@ -2,6 +2,7 @@ import React, { useMemo, useState } from 'react';
 import { CoverArt, MosaicTile, resolvePlaylistCover } from './CoverArt';
 import {
   CloseIcon,
+  DownloadIcon,
   EqualizerBars,
   GridViewIcon,
   LibraryIcon,
@@ -59,6 +60,7 @@ export const LeftSidebar: React.FC = () => {
     contextPath,
     isPlaying,
     playTrack,
+    areAllTracksDownloaded,
   } = useSpotiFree();
 
   const [libQuery, setLibQuery] = useState('');
@@ -430,6 +432,11 @@ export const LeftSidebar: React.FC = () => {
                     {entry.pinned && (
                       <span className="pin-badge" title="Pinned">
                         <PinIcon size={11} />
+                      </span>
+                    )}
+                    {entry.kind !== 'artist' && areAllTracksDownloaded(entry.trackIds) && (
+                      <span className="downloaded-badge" title="Downloaded">
+                        <DownloadIcon size={12} downloaded />
                       </span>
                     )}
                     <span>{entry.subtitle}</span>

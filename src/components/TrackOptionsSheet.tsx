@@ -7,6 +7,7 @@ import {
   ChevronLeftIcon,
   ChevronRightIcon,
   CloseIcon,
+  DownloadIcon,
   EqualizerSlidersIcon,
   LikedCheckIcon,
   ListViewIcon,
@@ -56,6 +57,10 @@ export const TrackOptionsSheet: React.FC<TrackOptionsSheetProps> = ({
     eqEnabled,
     eqPreset,
     setEqModalOpen,
+    areAllTracksDownloaded,
+    isTrackDownloading,
+    downloadTracks,
+    removeDownloadedTracks,
   } = useSpotiFree();
 
   const activeTracks = tracks && tracks.length > 0 ? tracks : track ? [track] : [];
@@ -125,6 +130,11 @@ export const TrackOptionsSheet: React.FC<TrackOptionsSheetProps> = ({
 
   const trackIds = activeTracks.map((t) => t.id);
   const allLiked = activeTracks.every((t) => isTrackLiked(t.id));
+  const downloadableIds = activeTracks
+    .filter((t) => t.audioUrl && !t.audioUrl.startsWith('blob:'))
+    .map((t) => t.id);
+  const allDownloaded = downloadableIds.length > 0 && areAllTracksDownloaded(downloadableIds);
+  const anyDownloading = downloadableIds.some((id) => isTrackDownloading(id));
   const customPlaylists = allPlaylists.filter((p) => p.isCustom);
 
   const uniqueArtistIds = new Set(activeTracks.map((t) => t.artistId));
@@ -374,6 +384,42 @@ export const TrackOptionsSheet: React.FC<TrackOptionsSheetProps> = ({
                       : 'Save to Liked Songs'}
                 </span>
               </button>
+
+              {downloadableIds.length > 0 && (
+                <button
+                  type="button"
+                  className="options-sheet__row"
+                  role="menuitem"
+                  disabled={anyDownloading}
+                  onClick={() => {
+                    if (allDownloaded) {
+                      void removeDownloadedTracks(downloadableIds);
+                    } else {
+                      void downloadTracks(downloadableIds);
+                    }
+                    finishAction();
+                  }}
+                >
+                  <span
+                    className={`options-sheet__row-icon ${
+                      allDownloaded ? 'text-accent' : anyDownloading ? 'is-downloading' : ''
+                    }`}
+                  >
+                    <DownloadIcon size={20} downloaded={allDownloaded} />
+                  </span>
+                  <span className="options-sheet__row-label">
+                    {anyDownloading
+                      ? 'Downloading…'
+                      : isMulti
+                        ? allDownloaded
+                          ? `Remove ${downloadableIds.length} downloaded songs`
+                          : `Download ${downloadableIds.length} songs`
+                        : allDownloaded
+                          ? 'Remove download'
+                          : 'Download for offline'}
+                  </span>
+                </button>
+              )}
 
               <button
                 type="button"

@@ -24,6 +24,7 @@ import {
 import { formatDuration, useSpotiFree } from '../state/store';
 import { ReorderableQueueList } from './ReorderableQueueList';
 import { TrackOptionsSheet } from './TrackOptionsSheet';
+import { isNativeAndroidApp, openNativeServerSettings } from '../native/androidBridge';
 
 export const MobileChrome: React.FC = () => {
   const {
@@ -315,6 +316,16 @@ export const MobileChrome: React.FC = () => {
                     <p className="device-popover__empty">
                       No Sonos or Cast speakers found yet. Tap Scan to search your Wi-Fi.
                     </p>
+                  )}
+                  {isNativeAndroidApp() && (
+                    <button
+                      type="button"
+                      className="device-option"
+                      onClick={() => openNativeServerSettings()}
+                    >
+                      <span className="device-option__name">Change SpotiFree Server URL</span>
+                      <span className="device-option__badge">Server</span>
+                    </button>
                   )}
                 </div>
               </div>

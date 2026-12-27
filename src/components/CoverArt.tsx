@@ -67,6 +67,15 @@ interface CoverArtProps {
   className?: string;
 }
 
+function withThumbSize(url: string | undefined, size: number | string): string | undefined {
+  if (!url) return undefined;
+  if (!url.startsWith('/api/nas/cover/') && !url.startsWith('/api/nas/playlist-cover/')) {
+    return url;
+  }
+  const tier = typeof size === 'number' && size <= 96 ? 'sm' : 'md';
+  return url.includes('?') ? `${url}&size=${tier}` : `${url}?size=${tier}`;
+}
+
 export const CoverArt: React.FC<CoverArtProps> = ({
   variant = 'default',
   imageUrl,
@@ -85,6 +94,7 @@ export const CoverArt: React.FC<CoverArtProps> = ({
     rounded === 'full' ? '50%' : rounded === 'md' ? '8px' : '4px';
 
   if (imageUrl) {
+    const sizedUrl = withThumbSize(imageUrl, size) || imageUrl;
     return (
       <div
         className={`cover-art cover-art--img ${className}`}
@@ -97,9 +107,10 @@ export const CoverArt: React.FC<CoverArtProps> = ({
         }}
       >
         <img
-          src={imageUrl}
+          src={sizedUrl}
           alt={title || 'Cover art'}
           loading="lazy"
+          decoding="async"
           style={{ width: '100%', height: '100%', objectFit: 'cover', display: 'block' }}
         />
       </div>
@@ -157,9 +168,10 @@ export const CoverArt: React.FC<CoverArtProps> = ({
           tile.imageUrl ? (
             <img
               key={idx}
-              src={tile.imageUrl}
+              src={withThumbSize(tile.imageUrl, 64) || tile.imageUrl}
               alt=""
               loading="lazy"
+              decoding="async"
               style={{ width: '100%', height: '100%', objectFit: 'cover', display: 'block' }}
             />
           ) : (

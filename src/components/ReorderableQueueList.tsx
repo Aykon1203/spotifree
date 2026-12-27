@@ -2,6 +2,7 @@ import React, { useEffect, useRef, useState } from 'react';
 import { CoverArt } from './CoverArt';
 import { CloseIcon } from './Icons';
 import { computeSwipeQueueOffset, SWIPE_QUEUE_THRESHOLD } from './SwipeToQueueRow';
+import { triggerNativeHaptic } from '../native/androidBridge';
 import { Track } from '../types';
 
 const AXIS_LOCK_PX = 8;
@@ -136,13 +137,7 @@ export const ReorderableQueueList: React.FC<ReorderableQueueListProps> = ({
           }
         }
 
-        if (typeof navigator !== 'undefined' && 'vibrate' in navigator) {
-          try {
-            navigator.vibrate(16);
-          } catch {
-            // Ignore
-          }
-        }
+        triggerNativeHaptic('heavy');
       }, HOLD_TO_DRAG_MS);
     }
   };
@@ -189,13 +184,7 @@ export const ReorderableQueueList: React.FC<ReorderableQueueListProps> = ({
       if (nextOver !== overIdxRef.current) {
         overIdxRef.current = nextOver;
         setOverIdx(nextOver);
-        if (typeof navigator !== 'undefined' && 'vibrate' in navigator) {
-          try {
-            navigator.vibrate(8);
-          } catch {
-            // Ignore
-          }
-        }
+        triggerNativeHaptic('light');
       }
       return;
     }
@@ -207,13 +196,7 @@ export const ReorderableQueueList: React.FC<ReorderableQueueListProps> = ({
       const nowArmed = pullLeft >= SWIPE_QUEUE_THRESHOLD;
       if (nowArmed && !swipeArmedRef.current) {
         swipeArmedRef.current = true;
-        if (typeof navigator !== 'undefined' && 'vibrate' in navigator) {
-          try {
-            navigator.vibrate(14);
-          } catch {
-            // Ignore
-          }
-        }
+        triggerNativeHaptic('medium');
       } else if (!nowArmed && swipeArmedRef.current) {
         swipeArmedRef.current = false;
       }

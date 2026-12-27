@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { QueueIcon } from './Icons';
+import { triggerNativeHaptic } from '../native/androidBridge';
 
 export const SWIPE_QUEUE_THRESHOLD = 72;
 export const SWIPE_QUEUE_MAX_DRAG = 112;
@@ -96,13 +97,7 @@ export const SwipeToQueueRow: React.FC<SwipeToQueueRowProps> = ({
           suppressClickRef.current = false;
         }, 450);
 
-        if (typeof navigator !== 'undefined' && 'vibrate' in navigator) {
-          try {
-            navigator.vibrate(18);
-          } catch {
-            // Ignore unsupported vibration
-          }
-        }
+        triggerNativeHaptic('medium');
         onLongPress();
       }, LONG_PRESS_DELAY_MS);
     }
@@ -149,13 +144,7 @@ export const SwipeToQueueRow: React.FC<SwipeToQueueRowProps> = ({
     const nowArmed = nextOffset >= SWIPE_QUEUE_THRESHOLD;
     if (nowArmed && !armedRef.current) {
       armedRef.current = true;
-      if (typeof navigator !== 'undefined' && 'vibrate' in navigator) {
-        try {
-          navigator.vibrate(14);
-        } catch {
-          // Ignore unsupported vibration
-        }
-      }
+      triggerNativeHaptic('medium');
     } else if (!nowArmed && armedRef.current) {
       armedRef.current = false;
     }

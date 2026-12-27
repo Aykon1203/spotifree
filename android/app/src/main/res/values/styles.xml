@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <style name="Theme.SpotiFree" parent="Theme.AppCompat.NoActionBar">
+        <item name="android:windowBackground">@color/sf_bg</item>
+        <item name="android:colorBackground">@color/sf_bg</item>
+        <item name="android:statusBarColor">@color/sf_bg</item>
+        <item name="android:navigationBarColor">@color/sf_bg</item>
+        <item name="colorAccent">@color/sf_accent</item>
+        <item name="colorPrimary">@color/sf_accent</item>
+    </style>
+</resources>

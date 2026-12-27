@@ -4,6 +4,7 @@ import { CoverArt } from './CoverArt';
 import {
   ClockIcon,
   CloseIcon,
+  DownloadIcon,
   EqualizerBars,
   LikedCheckIcon,
   ListViewIcon,
@@ -46,6 +47,8 @@ export const TrackTable: React.FC<TrackTableProps> = ({
     navigate,
     isTrackLiked,
     toggleLikeTrack,
+    isTrackDownloaded,
+    isTrackDownloading,
     addToQueue,
     addTracksToQueue,
   } = useSpotiFree();
@@ -329,6 +332,15 @@ export const TrackTable: React.FC<TrackTableProps> = ({
                         {trk.title}
                       </button>
                       <div className="track-row__sub">
+                        {isTrackDownloaded(trk.id) ? (
+                          <span className="downloaded-badge" title="Downloaded for offline">
+                            <DownloadIcon size={13} downloaded />
+                          </span>
+                        ) : isTrackDownloading(trk.id) ? (
+                          <span className="downloaded-badge is-downloading" title="Downloading…">
+                            <DownloadIcon size={13} />
+                          </span>
+                        ) : null}
                         {trk.explicit && (
                           <span className="explicit-badge" title="Explicit">
                             E

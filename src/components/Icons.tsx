@@ -322,3 +322,32 @@ export const EqualizerBars: React.FC<{ playing: boolean; size?: number }> = ({ p
     <span className="eq-bar eq-bar-4" />
   </span>
 );
+
+export const DownloadIcon: React.FC<IconProps & { downloaded?: boolean }> = ({
+  size = 16,
+  className,
+  downloaded = false,
+}) =>
+  downloaded ? (
+    <svg width={size} height={size} viewBox="0 0 16 16" fill="none" className={className}>
+      <circle cx="8" cy="8" r="7.5" fill="#1ed760" />
+      <path
+        d="M8 4v5.2m0 0L5.6 6.9M8 9.2l2.4-2.3M5 11.4h6"
+        stroke="#000000"
+        strokeWidth="1.5"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      />
+    </svg>
+  ) : (
+    <svg width={size} height={size} viewBox="0 0 16 16" fill="none" className={className}>
+      <circle cx="8" cy="8" r="6.75" stroke="currentColor" strokeWidth="1.35" />
+      <path
+        d="M8 4.4v4.7m0 0L5.8 7M8 9.1L10.2 7M5.2 11.3h5.6"
+        stroke="currentColor"
+        strokeWidth="1.35"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      />
+    </svg>
+  );

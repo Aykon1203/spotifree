@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { CoverArt, MosaicTile, resolvePlaylistCover } from './CoverArt';
 import {
   CloseIcon,
+  DownloadIcon,
   EditPencilIcon,
   FolderIcon,
   LikedCheckIcon,
@@ -16,8 +17,15 @@ import { TrackTable } from './TrackTable';
 import { SwipeToQueueRow } from './SwipeToQueueRow';
 import { TrackOptionsSheet } from './TrackOptionsSheet';
 import { getActiveLyricIndex } from '../state/lyricsLogic';
+import { formatHourLabel } from '../state/statsLogic';
 import { formatDuration, searchCatalog, useSpotiFree } from '../state/store';
-import { HomeFeedChip, SearchCategoryChip, Track } from '../types';
+import {
+  HomeFeedChip,
+  ListeningStatsRange,
+  ListeningStatsSummary,
+  SearchCategoryChip,
+  Track,
+} from '../types';
 
 function getGreeting(): string {
   const hr = new Date().getHours();
@@ -76,10 +84,19 @@ export const MainView: React.FC = () => {
     togglePinPlaylist,
     addToQueue,
     importLocalFiles,
+    areAllTracksDownloaded,
+    isTrackDownloading,
+    downloadTracks,
+    removeDownloadedTracks,
+    setWrappedModalOpen,
+    fetchListeningStats,
   } = useSpotiFree();
 
   const [homeChip, setHomeChip] = useState<HomeFeedChip>('all');
   const [searchChip, setSearchChip] = useState<SearchCategoryChip>('all');
+  const [statsRange, setStatsRange] = useState<ListeningStatsRange>('month');
+  const [statsData, setStatsData] = useState<ListeningStatsSummary | null>(null);
+  const [statsLoading, setStatsLoading] = useState(false);
   const [playlistFilter, setPlaylistFilter] = useState('');
   const [hoveredAccent, setHoveredAccent] = useState<string | null>(null);
   const [scrolledPastHero, setScrolledPastHero] = useState(false);
@@ -96,6 +113,23 @@ export const MainView: React.FC = () => {
     setPlaylistFilter('');
     setScrolledPastHero(false);
   }, [currentPath]);
+
+  // Load listening stats whenever user opens /profile or switches range
+  useEffect(() => {
+    if (currentPath !== '/profile') return;
+    let active = true;
+    setStatsLoading(true);
+    void fetchListeningStats(statsRange)
+      .then((summary) => {
+        if (active) setStatsData(summary);
+      })
+      .finally(() => {
+        if (active) setStatsLoading(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, [currentPath, statsRange, fetchListeningStats]);
 
   const activeLyricIdx = useMemo(
     () =>
@@ -549,6 +583,43 @@ export const MainView: React.FC = () => {
                 <ShuffleIcon size={22} />
               </button>
 
+              {(() => {
+                const downloadableIds = rawTracks
+                  .filter((t) => t.audioUrl && !t.audioUrl.startsWith('blob:'))
+                  .map((t) => t.id);
+                if (downloadableIds.length === 0) return null;
+                const allDownloaded = areAllTracksDownloaded(downloadableIds);
+                const anyDownloading = downloadableIds.some((id) => isTrackDownloading(id));
+                return (
+                  <button
+                    type="button"
+                    className={`action-icon-btn ${
+                      allDownloaded ? 'text-accent is-downloaded' : anyDownloading ? 'is-downloading' : ''
+                    }`}
+                    disabled={anyDownloading}
+                    onClick={() => {
+                      if (allDownloaded) {
+                        void removeDownloadedTracks(downloadableIds, viewTitle);
+                      } else {
+                        void downloadTracks(downloadableIds, viewTitle);
+                      }
+                    }}
+                    title={
+                      anyDownloading
+                        ? `Downloading ${viewTitle}…`
+                        : allDownloaded
+                          ? `Downloaded (${downloadableIds.length} songs) — tap to remove`
+                          : `Download ${viewTitle} for offline`
+                    }
+                    aria-label={
+                      allDownloaded ? `Remove downloads for ${viewTitle}` : `Download ${viewTitle}`
+                    }
+                  >
+                    <DownloadIcon size={22} downloaded={allDownloaded} />
+                  </button>
+                );
+              })()}
+
               {playlist && !playlist.isCustom && (
                 <button
                   type="button"
@@ -939,11 +1010,21 @@ export const MainView: React.FC = () => {
     );
   }
 
-  // --- 4. PROFILE PAGE (/profile) ---
+  // --- 4. PROFILE, LISTENING STATS & SPOTIFREE WRAPPED (/profile) ---
   if (currentPath === '/profile') {
-    const topTracks = allTracks.slice(0, 8);
-    const topArtists = artists.slice(0, 6);
     const userPlaylists = allPlaylists.filter((p) => p.isCustom || savedPlaylistIds.includes(p.id));
+    const totalMinutes = statsData
+      ? Math.max(statsData.totalPlays > 0 ? 1 : 0, Math.round(statsData.totalSeconds / 60))
+      : 0;
+    const topTracksResolved = (statsData?.topTracks || [])
+      .map((item) => ({ item, track: getTrack(item.trackId) }))
+      .filter((x): x is { item: typeof x.item; track: Track } => Boolean(x.track));
+    const rangeOptions: { id: ListeningStatsRange; label: string }[] = [
+      { id: 'week', label: '7 Days' },
+      { id: 'month', label: '30 Days' },
+      { id: 'year', label: 'This Year' },
+      { id: 'all', label: 'All Time' },
+    ];
 
     return (
       <main className="main-view" ref={mainScrollRef}>
@@ -953,7 +1034,7 @@ export const MainView: React.FC = () => {
         >
           <div className="profile-big-avatar">Y</div>
           <div className="artist-hero__meta">
-            <span className="entity-hero__type">Profile</span>
+            <span className="entity-hero__type">Profile &amp; Listening Stats</span>
             <h1 className="artist-hero__name">You</h1>
             <p className="artist-hero__listeners">
               {userPlaylists.length} {userPlaylists.length === 1 ? 'Playlist' : 'Playlists'} •{' '}
@@ -964,64 +1045,196 @@ export const MainView: React.FC = () => {
         </div>
 
         <div className="main-content-pad">
-          {allTracks.length === 0 ? (
-            <div className="local-files-dropzone">
-              <FolderIcon size={36} className="text-accent" />
-              <h3>No music in your library yet</h3>
-              <p>Upload audio files to your Pi NAS or import tracks from your device to see your stats here.</p>
+          {/* SpotiFree Wrapped Banner */}
+          <div className="wrapped-banner" onClick={() => setWrappedModalOpen(true)} role="button" tabIndex={0}>
+            <div className="wrapped-banner__text">
+              <span className="wrapped-banner__eyebrow">SPOTIFREE WRAPPED {new Date().getFullYear()}</span>
+              <h3>Replay your personal music story</h3>
+              <p>See your top songs, #1 artist, peak listening hour, and custom listening persona.</p>
+            </div>
+            <button
+              type="button"
+              className="bright-white-pill"
+              onClick={(e) => {
+                e.stopPropagation();
+                setWrappedModalOpen(true);
+              }}
+            >
+              Open Wrapped
+            </button>
+          </div>
+
+          {/* Range selector pills */}
+          <div className="stats-range-bar" role="tablist" aria-label="Stats time range">
+            {rangeOptions.map((opt) => (
               <button
+                key={opt.id}
                 type="button"
-                className="bright-accent-pill"
-                onClick={() => navigate('/collection/local-files')}
+                role="tab"
+                aria-selected={statsRange === opt.id}
+                className={`encore-chip ${statsRange === opt.id ? 'is-active' : ''}`}
+                onClick={() => setStatsRange(opt.id)}
               >
-                Go to {nasStatus?.enabled ? 'Pi NAS Music' : 'Local Files'}
+                {opt.label}
               </button>
+            ))}
+          </div>
+
+          {/* Summary KPI cards */}
+          <div className="stats-kpi-grid">
+            <div className="stats-kpi-card">
+              <span className="stats-kpi-card__label">Minutes Listened</span>
+              <strong className="stats-kpi-card__value">
+                {statsLoading ? '…' : totalMinutes.toLocaleString()}
+              </strong>
+            </div>
+            <div className="stats-kpi-card">
+              <span className="stats-kpi-card__label">Total Plays</span>
+              <strong className="stats-kpi-card__value">
+                {statsLoading ? '…' : (statsData?.totalPlays ?? 0).toLocaleString()}
+              </strong>
+            </div>
+            <div className="stats-kpi-card">
+              <span className="stats-kpi-card__label">Unique Songs</span>
+              <strong className="stats-kpi-card__value">
+                {statsLoading ? '…' : (statsData?.uniqueTracks ?? 0).toLocaleString()}
+              </strong>
+            </div>
+            <div className="stats-kpi-card">
+              <span className="stats-kpi-card__label">Peak Hour</span>
+              <strong className="stats-kpi-card__value">
+                {statsLoading
+                  ? '…'
+                  : statsData && statsData.totalPlays > 0
+                    ? formatHourLabel(statsData.peakHour)
+                    : '—'}
+              </strong>
+            </div>
+          </div>
+
+          {(!statsData || statsData.totalPlays === 0) && !statsLoading ? (
+            <div className="local-files-dropzone">
+              <FolderIcon size={34} className="text-accent" />
+              <h3>No listening history in this range yet</h3>
+              <p>
+                Play any song for 30+ seconds and SpotiFree will log your plays on your Pi to build
+                your Top Songs, Top Artists, and Wrapped.
+              </p>
             </div>
           ) : (
             <>
-              {topArtists.length > 0 && (
+              {statsData && statsData.topArtists.length > 0 && (
                 <section className="content-shelf">
-                  <h2 className="shelf-title">Artists in your library</h2>
-                  <div className="media-card-grid">
-                    {topArtists.map((ar, idx) => {
-                      const arTracks = allTracks.filter((t) => t.artistId === ar.id);
-                      return (
-                        <MediaCard
-                          key={ar.id}
-                          title={ar.name}
-                          subtitle={`${arTracks.length} ${arTracks.length === 1 ? 'song' : 'songs'}`}
-                          color={ar.color}
-                          secondaryColor={ar.secondaryColor}
-                          imageUrl={ar.coverUrl}
-                          seed={500 + idx}
-                          isArtist
-                          onOpen={() => navigate(`/artist/${ar.id}`)}
-                          onPlay={() => {
-                            if (arTracks[0]) {
-                              playTrack(
-                                arTracks[0].id,
-                                arTracks.map((t) => t.id),
-                                ar.name,
-                                `/artist/${ar.id}`,
-                              );
-                            }
-                          }}
+                  <h2 className="shelf-title">Top artists</h2>
+                  <div className="stats-artist-list">
+                    {statsData.topArtists.slice(0, 8).map((ar, idx) => (
+                      <div key={ar.artistName} className="stats-artist-row">
+                        <span className="stats-rank">{idx + 1}</span>
+                        <div className="stats-artist-row__meta">
+                          <strong>{ar.artistName}</strong>
+                          <span>
+                            {ar.plays} {ar.plays === 1 ? 'play' : 'plays'} •{' '}
+                            {Math.max(1, Math.round(ar.listenedSec / 60))} min
+                          </span>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                </section>
+              )}
+
+              {topTracksResolved.length > 0 && (
+                <section className="content-shelf">
+                  <div className="shelf-header-row">
+                    <h2 className="shelf-title">Top songs</h2>
+                    <button
+                      type="button"
+                      className="pill-action-btn"
+                      onClick={() => {
+                        const ids = topTracksResolved.map((x) => x.track.id);
+                        playTrack(ids[0], ids, 'Your Top Songs', '/profile');
+                      }}
+                    >
+                      <PlayIcon size={13} />
+                      <span>Play Top Songs</span>
+                    </button>
+                  </div>
+                  <div className="stats-track-list">
+                    {topTracksResolved.slice(0, 10).map(({ item, track }, idx) => (
+                      <button
+                        key={item.trackId}
+                        type="button"
+                        className="stats-track-row"
+                        onClick={() =>
+                          playTrack(
+                            track.id,
+                            topTracksResolved.map((x) => x.track.id),
+                            'Your Top Songs',
+                            '/profile',
+                          )
+                        }
+                      >
+                        <span className="stats-rank">{idx + 1}</span>
+                        <CoverArt
+                          imageUrl={track.coverUrl}
+                          color={track.color}
+                          secondaryColor={track.secondaryColor}
+                          seed={track.rootMidi + track.bpm}
+                          size={44}
+                          rounded="sm"
                         />
+                        <div className="stats-track-row__meta">
+                          <strong>{track.title}</strong>
+                          <span>{track.artistName}</span>
+                        </div>
+                        <span className="stats-plays-badge">
+                          {item.plays} {item.plays === 1 ? 'play' : 'plays'}
+                        </span>
+                      </button>
+                    ))}
+                  </div>
+                </section>
+              )}
+
+              {statsData && statsData.recentPlays.length > 0 && (
+                <section className="content-shelf">
+                  <h2 className="shelf-title">Recently played</h2>
+                  <div className="stats-track-list">
+                    {statsData.recentPlays.slice(0, 12).map((ev, idx) => {
+                      const trk = getTrack(ev.trackId);
+                      return (
+                        <button
+                          key={`${ev.trackId}-${ev.ts}-${idx}`}
+                          type="button"
+                          className="stats-track-row"
+                          onClick={() => {
+                            if (trk) playTrack(trk.id);
+                          }}
+                        >
+                          <CoverArt
+                            imageUrl={trk?.coverUrl}
+                            color={trk?.color || '#1db954'}
+                            secondaryColor={trk?.secondaryColor || '#121212'}
+                            seed={idx + 5}
+                            size={40}
+                            rounded="sm"
+                          />
+                          <div className="stats-track-row__meta">
+                            <strong>{ev.title}</strong>
+                            <span>{ev.artistName}</span>
+                          </div>
+                          <span className="stats-plays-badge">
+                            {new Date(ev.ts).toLocaleDateString(undefined, {
+                              month: 'short',
+                              day: 'numeric',
+                            })}
+                          </span>
+                        </button>
                       );
                     })}
                   </div>
                 </section>
               )}
-
-              <section className="content-shelf">
-                <h2 className="shelf-title">Your songs</h2>
-                <TrackTable
-                  tracks={topTracks}
-                  contextLabel="Your Songs"
-                  contextPath="/profile"
-                  showDateAdded={false}
-                />
-              </section>
             </>
           )}
         </div>
@@ -1046,6 +1259,13 @@ export const MainView: React.FC = () => {
               <button
                 type="button"
                 className="pill-action-btn"
+                onClick={() => navigate('/profile')}
+              >
+                <span>Stats</span>
+              </button>
+              <button
+                type="button"
+                className="pill-action-btn"
                 onClick={() => createCustomPlaylist()}
               >
                 <PlusIcon size={14} />
@@ -1064,7 +1284,12 @@ export const MainView: React.FC = () => {
               <CoverArt variant="liked" color="#450af5" secondaryColor="#8e8ee5" size={56} rounded="sm" />
               <div className="mobile-lib-row__meta">
                 <strong>Liked Songs</strong>
-                <span>
+                <span className="mobile-lib-row__sub-inline">
+                  {areAllTracksDownloaded(likedTrackIds) && (
+                    <span className="downloaded-badge" title="Downloaded">
+                      <DownloadIcon size={12} downloaded />
+                    </span>
+                  )}
                   Playlist • {likedTrackIds.length} {likedTrackIds.length === 1 ? 'song' : 'songs'}
                 </span>
               </div>
@@ -1079,7 +1304,12 @@ export const MainView: React.FC = () => {
               <CoverArt variant="local" color="#006450" secondaryColor="#1db954" size={56} rounded="sm" />
               <div className="mobile-lib-row__meta">
                 <strong>{nasStatus?.enabled ? 'Pi NAS Music' : 'Local Files'}</strong>
-                <span>
+                <span className="mobile-lib-row__sub-inline">
+                  {areAllTracksDownloaded(localTracks.map((t) => t.id)) && (
+                    <span className="downloaded-badge" title="Downloaded">
+                      <DownloadIcon size={12} downloaded />
+                    </span>
+                  )}
                   {nasStatus?.enabled ? 'Raspberry Pi SD Card' : 'Device Storage'} •{' '}
                   {localTracks.length} {localTracks.length === 1 ? 'track' : 'tracks'}
                 </span>
@@ -1088,6 +1318,7 @@ export const MainView: React.FC = () => {
 
             {visiblePlaylists.map((pl) => {
               const cov = resolvePlaylistCover(pl, getTrack);
+              const plDownloaded = areAllTracksDownloaded(pl.trackIds);
               return (
                 <div
                   key={pl.id}
@@ -1112,6 +1343,11 @@ export const MainView: React.FC = () => {
                       {pl.pinned && (
                         <span className="pin-badge" title="Pinned">
                           <PinIcon size={11} />
+                        </span>
+                      )}
+                      {plDownloaded && (
+                        <span className="downloaded-badge" title="Downloaded">
+                          <DownloadIcon size={12} downloaded />
                         </span>
                       )}
                       Playlist • {pl.trackIds.length} {pl.trackIds.length === 1 ? 'song' : 'songs'}
@@ -1153,7 +1389,12 @@ export const MainView: React.FC = () => {
                 />
                 <div className="mobile-lib-row__meta">
                   <strong>{al.title}</strong>
-                  <span>
+                  <span className="mobile-lib-row__sub-inline">
+                    {areAllTracksDownloaded(al.trackIds) && (
+                      <span className="downloaded-badge" title="Downloaded">
+                        <DownloadIcon size={12} downloaded />
+                      </span>
+                    )}
                     {al.type} • {al.artistName}
                   </span>
                 </div>

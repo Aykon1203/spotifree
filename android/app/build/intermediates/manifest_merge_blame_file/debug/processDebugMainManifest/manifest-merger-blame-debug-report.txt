@@ -1,0 +1,222 @@
+1<?xml version="1.0" encoding="utf-8"?>
+2<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+3    package="com.spotifree.app"
+4    android:versionCode="1"
+5    android:versionName="1.0.0" >
+6
+7    <uses-sdk
+7-->INJECTED
+8        android:minSdkVersion="26"
+8-->INJECTED
+9        android:targetSdkVersion="36" />
+9-->INJECTED
+10
+11    <uses-permission android:name="android.permission.INTERNET" />
+11-->/home/aykon/EIGEN_PROJECTS/WEB/SpotiFree/android/app/src/main/AndroidManifest.xml:4:5-67
+11-->/home/aykon/EIGEN_PROJECTS/WEB/SpotiFree/android/app/src/main/AndroidManifest.xml:4:22-64
+12    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+12-->/home/aykon/EIGEN_PROJECTS/WEB/SpotiFree/android/app/src/main/AndroidManifest.xml:5:5-79
+12-->/home/aykon/EIGEN_PROJECTS/WEB/SpotiFree/android/app/src/main/AndroidManifest.xml:5:22-76
+13    <uses-permission android:name="android.permission.WAKE_LOCK" />
+13-->/home/aykon/EIGEN_PROJECTS/WEB/SpotiFree/android/app/src/main/AndroidManifest.xml:6:5-68
+13-->/home/aykon/EIGEN_PROJECTS/WEB/SpotiFree/android/app/src/main/AndroidManifest.xml:6:22-65
+14    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+14-->/home/aykon/EIGEN_PROJECTS/WEB/SpotiFree/android/app/src/main/AndroidManifest.xml:7:5-77
+14-->/home/aykon/EIGEN_PROJECTS/WEB/SpotiFree/android/app/src/main/AndroidManifest.xml:7:22-74
+15    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK" />
+15-->/home/aykon/EIGEN_PROJECTS/WEB/SpotiFree/android/app/src/main/AndroidManifest.xml:8:5-92
+15-->/home/aykon/EIGEN_PROJECTS/WEB/SpotiFree/android/app/src/main/AndroidManifest.xml:8:22-89
+16    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+16-->/home/aykon/EIGEN_PROJECTS/WEB/SpotiFree/android/app/src/main/AndroidManifest.xml:9:5-77
+16-->/home/aykon/EIGEN_PROJECTS/WEB/SpotiFree/android/app/src/main/AndroidManifest.xml:9:22-74
+17    <uses-permission android:name="android.permission.VIBRATE" />
+17-->/home/aykon/EIGEN_PROJECTS/WEB/SpotiFree/android/app/src/main/AndroidManifest.xml:10:5-66
+17-->/home/aykon/EIGEN_PROJECTS/WEB/SpotiFree/android/app/src/main/AndroidManifest.xml:10:22-63
+18
+19    <permission
+19-->[androidx.core:core:1.18.0] /home/aykon/.gradle/caches/9.4.1/transforms/b98233717b0185e96007f443024db82c/transformed/core-1.18.0/AndroidManifest.xml:22:5-24:47
+20        android:name="com.spotifree.app.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION"
+20-->[androidx.core:core:1.18.0] /home/aykon/.gradle/caches/9.4.1/transforms/b98233717b0185e96007f443024db82c/transformed/core-1.18.0/AndroidManifest.xml:23:9-81
+21        android:protectionLevel="signature" />
+21-->[androidx.core:core:1.18.0] /home/aykon/.gradle/caches/9.4.1/transforms/b98233717b0185e96007f443024db82c/transformed/core-1.18.0/AndroidManifest.xml:24:9-44
+22
+23    <uses-permission android:name="com.spotifree.app.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION" />
+23-->[androidx.core:core:1.18.0] /home/aykon/.gradle/caches/9.4.1/transforms/b98233717b0185e96007f443024db82c/transformed/core-1.18.0/AndroidManifest.xml:26:5-97
+23-->[androidx.core:core:1.18.0] /home/aykon/.gradle/caches/9.4.1/transforms/b98233717b0185e96007f443024db82c/transformed/core-1.18.0/AndroidManifest.xml:26:22-94
+24
+25    <application
+25-->/home/aykon/EIGEN_PROJECTS/WEB/SpotiFree/android/app/src/main/AndroidManifest.xml:12:5-64:19
+26        android:allowBackup="true"
+26-->/home/aykon/EIGEN_PROJECTS/WEB/SpotiFree/android/app/src/main/AndroidManifest.xml:13:9-35
+27        android:appComponentFactory="androidx.core.app.CoreComponentFactory"
+27-->[androidx.core:core:1.18.0] /home/aykon/.gradle/caches/9.4.1/transforms/b98233717b0185e96007f443024db82c/transformed/core-1.18.0/AndroidManifest.xml:28:18-86
+28        android:debuggable="true"
+29        android:extractNativeLibs="false"
+29-->INJECTED
+30        android:icon="@mipmap/ic_launcher"
+30-->/home/aykon/EIGEN_PROJECTS/WEB/SpotiFree/android/app/src/main/AndroidManifest.xml:14:9-43
+31        android:label="@string/app_name"
+31-->/home/aykon/EIGEN_PROJECTS/WEB/SpotiFree/android/app/src/main/AndroidManifest.xml:16:9-41
+32        android:networkSecurityConfig="@xml/network_security_config"
+32-->/home/aykon/EIGEN_PROJECTS/WEB/SpotiFree/android/app/src/main/AndroidManifest.xml:20:9-69
+33        android:roundIcon="@mipmap/ic_launcher_round"
+33-->/home/aykon/EIGEN_PROJECTS/WEB/SpotiFree/android/app/src/main/AndroidManifest.xml:15:9-54
+34        android:supportsRtl="true"
+34-->/home/aykon/EIGEN_PROJECTS/WEB/SpotiFree/android/app/src/main/AndroidManifest.xml:17:9-35
+35        android:theme="@style/Theme.SpotiFree"
+35-->/home/aykon/EIGEN_PROJECTS/WEB/SpotiFree/android/app/src/main/AndroidManifest.xml:18:9-47
+36        android:usesCleartextTraffic="true" >
+36-->/home/aykon/EIGEN_PROJECTS/WEB/SpotiFree/android/app/src/main/AndroidManifest.xml:19:9-44
+37
+38        <!-- Declare Android Auto media app support -->
+39        <meta-data
+39-->/home/aykon/EIGEN_PROJECTS/WEB/SpotiFree/android/app/src/main/AndroidManifest.xml:23:9-25:59
+40            android:name="com.google.android.gms.car.application"
+40-->/home/aykon/EIGEN_PROJECTS/WEB/SpotiFree/android/app/src/main/AndroidManifest.xml:24:13-66
+41            android:resource="@xml/automotive_app_desc" />
+41-->/home/aykon/EIGEN_PROJECTS/WEB/SpotiFree/android/app/src/main/AndroidManifest.xml:25:13-56
+42
+43        <activity
+43-->/home/aykon/EIGEN_PROJECTS/WEB/SpotiFree/android/app/src/main/AndroidManifest.xml:27:9-37:20
+44            android:name="com.spotifree.app.MainActivity"
+44-->/home/aykon/EIGEN_PROJECTS/WEB/SpotiFree/android/app/src/main/AndroidManifest.xml:28:13-41
+45            android:configChanges="orientation|screenSize|screenLayout|keyboardHidden|smallestScreenSize|uiMode"
+45-->/home/aykon/EIGEN_PROJECTS/WEB/SpotiFree/android/app/src/main/AndroidManifest.xml:31:13-113
+46            android:exported="true"
+46-->/home/aykon/EIGEN_PROJECTS/WEB/SpotiFree/android/app/src/main/AndroidManifest.xml:29:13-36
+47            android:launchMode="singleTask"
+47-->/home/aykon/EIGEN_PROJECTS/WEB/SpotiFree/android/app/src/main/AndroidManifest.xml:30:13-44
+48            android:windowSoftInputMode="adjustResize" >
+48-->/home/aykon/EIGEN_PROJECTS/WEB/SpotiFree/android/app/src/main/AndroidManifest.xml:32:13-55
+49            <intent-filter>
+49-->/home/aykon/EIGEN_PROJECTS/WEB/SpotiFree/android/app/src/main/AndroidManifest.xml:33:13-36:29
+50                <action android:name="android.intent.action.MAIN" />
+50-->/home/aykon/EIGEN_PROJECTS/WEB/SpotiFree/android/app/src/main/AndroidManifest.xml:34:17-69
+50-->/home/aykon/EIGEN_PROJECTS/WEB/SpotiFree/android/app/src/main/AndroidManifest.xml:34:25-66
+51
+52                <category android:name="android.intent.category.LAUNCHER" />
+52-->/home/aykon/EIGEN_PROJECTS/WEB/SpotiFree/android/app/src/main/AndroidManifest.xml:35:17-77
+52-->/home/aykon/EIGEN_PROJECTS/WEB/SpotiFree/android/app/src/main/AndroidManifest.xml:35:27-74
+53            </intent-filter>
+54        </activity>
+55
+56        <service
+56-->/home/aykon/EIGEN_PROJECTS/WEB/SpotiFree/android/app/src/main/AndroidManifest.xml:39:9-48:19
+57            android:name="com.spotifree.app.SpotiFreePlaybackService"
+57-->/home/aykon/EIGEN_PROJECTS/WEB/SpotiFree/android/app/src/main/AndroidManifest.xml:40:13-53
+58            android:exported="true"
+58-->/home/aykon/EIGEN_PROJECTS/WEB/SpotiFree/android/app/src/main/AndroidManifest.xml:41:13-36
+59            android:foregroundServiceType="mediaPlayback" >
+59-->/home/aykon/EIGEN_PROJECTS/WEB/SpotiFree/android/app/src/main/AndroidManifest.xml:42:13-58
+60            <intent-filter>
+60-->/home/aykon/EIGEN_PROJECTS/WEB/SpotiFree/android/app/src/main/AndroidManifest.xml:43:13-47:29
+61                <action android:name="androidx.media3.session.MediaLibraryService" />
+61-->/home/aykon/EIGEN_PROJECTS/WEB/SpotiFree/android/app/src/main/AndroidManifest.xml:44:17-86
+61-->/home/aykon/EIGEN_PROJECTS/WEB/SpotiFree/android/app/src/main/AndroidManifest.xml:44:25-83
+62                <action android:name="androidx.media3.session.MediaSessionService" />
+62-->/home/aykon/EIGEN_PROJECTS/WEB/SpotiFree/android/app/src/main/AndroidManifest.xml:45:17-86
+62-->/home/aykon/EIGEN_PROJECTS/WEB/SpotiFree/android/app/src/main/AndroidManifest.xml:45:25-83
+63                <action android:name="android.media.browse.MediaBrowserService" />
+63-->/home/aykon/EIGEN_PROJECTS/WEB/SpotiFree/android/app/src/main/AndroidManifest.xml:46:17-83
+63-->/home/aykon/EIGEN_PROJECTS/WEB/SpotiFree/android/app/src/main/AndroidManifest.xml:46:25-80
+64            </intent-filter>
+65        </service>
+66
+67        <receiver
+67-->/home/aykon/EIGEN_PROJECTS/WEB/SpotiFree/android/app/src/main/AndroidManifest.xml:50:9-62:20
+68            android:name="com.spotifree.app.SpotiFreeWidgetProvider"
+68-->/home/aykon/EIGEN_PROJECTS/WEB/SpotiFree/android/app/src/main/AndroidManifest.xml:51:13-52
+69            android:exported="true" >
+69-->/home/aykon/EIGEN_PROJECTS/WEB/SpotiFree/android/app/src/main/AndroidManifest.xml:52:13-36
+70            <intent-filter>
+70-->/home/aykon/EIGEN_PROJECTS/WEB/SpotiFree/android/app/src/main/AndroidManifest.xml:53:13-58:29
+71                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+71-->/home/aykon/EIGEN_PROJECTS/WEB/SpotiFree/android/app/src/main/AndroidManifest.xml:54:17-84
+71-->/home/aykon/EIGEN_PROJECTS/WEB/SpotiFree/android/app/src/main/AndroidManifest.xml:54:25-81
+72                <action android:name="com.spotifree.app.WIDGET_PREV" />
+72-->/home/aykon/EIGEN_PROJECTS/WEB/SpotiFree/android/app/src/main/AndroidManifest.xml:55:17-72
+72-->/home/aykon/EIGEN_PROJECTS/WEB/SpotiFree/android/app/src/main/AndroidManifest.xml:55:25-69
+73                <action android:name="com.spotifree.app.WIDGET_PLAY_PAUSE" />
+73-->/home/aykon/EIGEN_PROJECTS/WEB/SpotiFree/android/app/src/main/AndroidManifest.xml:56:17-78
+73-->/home/aykon/EIGEN_PROJECTS/WEB/SpotiFree/android/app/src/main/AndroidManifest.xml:56:25-75
+74                <action android:name="com.spotifree.app.WIDGET_NEXT" />
+74-->/home/aykon/EIGEN_PROJECTS/WEB/SpotiFree/android/app/src/main/AndroidManifest.xml:57:17-72
+74-->/home/aykon/EIGEN_PROJECTS/WEB/SpotiFree/android/app/src/main/AndroidManifest.xml:57:25-69
+75            </intent-filter>
+76
+77            <meta-data
+77-->/home/aykon/EIGEN_PROJECTS/WEB/SpotiFree/android/app/src/main/AndroidManifest.xml:59:13-61:62
+78                android:name="android.appwidget.provider"
+78-->/home/aykon/EIGEN_PROJECTS/WEB/SpotiFree/android/app/src/main/AndroidManifest.xml:60:17-58
+79                android:resource="@xml/widget_player_info" />
+79-->/home/aykon/EIGEN_PROJECTS/WEB/SpotiFree/android/app/src/main/AndroidManifest.xml:61:17-59
+80        </receiver>
+81
+82        <provider
+82-->[androidx.emoji2:emoji2:1.3.0] /home/aykon/.gradle/caches/9.4.1/transforms/bf57c1bae370bb20378492ec05ef0e3a/transformed/emoji2-1.3.0/AndroidManifest.xml:24:9-32:20
+83            android:name="androidx.startup.InitializationProvider"
+83-->[androidx.emoji2:emoji2:1.3.0] /home/aykon/.gradle/caches/9.4.1/transforms/bf57c1bae370bb20378492ec05ef0e3a/transformed/emoji2-1.3.0/AndroidManifest.xml:25:13-67
+84            android:authorities="com.spotifree.app.androidx-startup"
+84-->[androidx.emoji2:emoji2:1.3.0] /home/aykon/.gradle/caches/9.4.1/transforms/bf57c1bae370bb20378492ec05ef0e3a/transformed/emoji2-1.3.0/AndroidManifest.xml:26:13-68
+85            android:exported="false" >
+85-->[androidx.emoji2:emoji2:1.3.0] /home/aykon/.gradle/caches/9.4.1/transforms/bf57c1bae370bb20378492ec05ef0e3a/transformed/emoji2-1.3.0/AndroidManifest.xml:27:13-37
+86            <meta-data
+86-->[androidx.emoji2:emoji2:1.3.0] /home/aykon/.gradle/caches/9.4.1/transforms/bf57c1bae370bb20378492ec05ef0e3a/transformed/emoji2-1.3.0/AndroidManifest.xml:29:13-31:52
+87                android:name="androidx.emoji2.text.EmojiCompatInitializer"
+87-->[androidx.emoji2:emoji2:1.3.0] /home/aykon/.gradle/caches/9.4.1/transforms/bf57c1bae370bb20378492ec05ef0e3a/transformed/emoji2-1.3.0/AndroidManifest.xml:30:17-75
+88                android:value="androidx.startup" />
+88-->[androidx.emoji2:emoji2:1.3.0] /home/aykon/.gradle/caches/9.4.1/transforms/bf57c1bae370bb20378492ec05ef0e3a/transformed/emoji2-1.3.0/AndroidManifest.xml:31:17-49
+89            <meta-data
+89-->[androidx.lifecycle:lifecycle-process:2.6.2] /home/aykon/.gradle/caches/9.4.1/transforms/fab4a769fdedd20ebba8af618d054b28/transformed/lifecycle-process-2.6.2/AndroidManifest.xml:29:13-31:52
+90                android:name="androidx.lifecycle.ProcessLifecycleInitializer"
+90-->[androidx.lifecycle:lifecycle-process:2.6.2] /home/aykon/.gradle/caches/9.4.1/transforms/fab4a769fdedd20ebba8af618d054b28/transformed/lifecycle-process-2.6.2/AndroidManifest.xml:30:17-78
+91                android:value="androidx.startup" />
+91-->[androidx.lifecycle:lifecycle-process:2.6.2] /home/aykon/.gradle/caches/9.4.1/transforms/fab4a769fdedd20ebba8af618d054b28/transformed/lifecycle-process-2.6.2/AndroidManifest.xml:31:17-49
+92            <meta-data
+92-->[androidx.profileinstaller:profileinstaller:1.4.0] /home/aykon/.gradle/caches/9.4.1/transforms/29d2fcb8a1cb32b17a6ac26018cda434/transformed/profileinstaller-1.4.0/AndroidManifest.xml:29:13-31:52
+93                android:name="androidx.profileinstaller.ProfileInstallerInitializer"
+93-->[androidx.profileinstaller:profileinstaller:1.4.0] /home/aykon/.gradle/caches/9.4.1/transforms/29d2fcb8a1cb32b17a6ac26018cda434/transformed/profileinstaller-1.4.0/AndroidManifest.xml:30:17-85
+94                android:value="androidx.startup" />
+94-->[androidx.profileinstaller:profileinstaller:1.4.0] /home/aykon/.gradle/caches/9.4.1/transforms/29d2fcb8a1cb32b17a6ac26018cda434/transformed/profileinstaller-1.4.0/AndroidManifest.xml:31:17-49
+95        </provider>
+96
+97        <receiver
+97-->[androidx.profileinstaller:profileinstaller:1.4.0] /home/aykon/.gradle/caches/9.4.1/transforms/29d2fcb8a1cb32b17a6ac26018cda434/transformed/profileinstaller-1.4.0/AndroidManifest.xml:34:9-52:20
+98            android:name="androidx.profileinstaller.ProfileInstallReceiver"
+98-->[androidx.profileinstaller:profileinstaller:1.4.0] /home/aykon/.gradle/caches/9.4.1/transforms/29d2fcb8a1cb32b17a6ac26018cda434/transformed/profileinstaller-1.4.0/AndroidManifest.xml:35:13-76
+99            android:directBootAware="false"
+99-->[androidx.profileinstaller:profileinstaller:1.4.0] /home/aykon/.gradle/caches/9.4.1/transforms/29d2fcb8a1cb32b17a6ac26018cda434/transformed/profileinstaller-1.4.0/AndroidManifest.xml:36:13-44
+100            android:enabled="true"
+100-->[androidx.profileinstaller:profileinstaller:1.4.0] /home/aykon/.gradle/caches/9.4.1/transforms/29d2fcb8a1cb32b17a6ac26018cda434/transformed/profileinstaller-1.4.0/AndroidManifest.xml:37:13-35
+101            android:exported="true"
+101-->[androidx.profileinstaller:profileinstaller:1.4.0] /home/aykon/.gradle/caches/9.4.1/transforms/29d2fcb8a1cb32b17a6ac26018cda434/transformed/profileinstaller-1.4.0/AndroidManifest.xml:38:13-36
+102            android:permission="android.permission.DUMP" >
+102-->[androidx.profileinstaller:profileinstaller:1.4.0] /home/aykon/.gradle/caches/9.4.1/transforms/29d2fcb8a1cb32b17a6ac26018cda434/transformed/profileinstaller-1.4.0/AndroidManifest.xml:39:13-57
+103            <intent-filter>
+103-->[androidx.profileinstaller:profileinstaller:1.4.0] /home/aykon/.gradle/caches/9.4.1/transforms/29d2fcb8a1cb32b17a6ac26018cda434/transformed/profileinstaller-1.4.0/AndroidManifest.xml:40:13-42:29
+104                <action android:name="androidx.profileinstaller.action.INSTALL_PROFILE" />
+104-->[androidx.profileinstaller:profileinstaller:1.4.0] /home/aykon/.gradle/caches/9.4.1/transforms/29d2fcb8a1cb32b17a6ac26018cda434/transformed/profileinstaller-1.4.0/AndroidManifest.xml:41:17-91
+104-->[androidx.profileinstaller:profileinstaller:1.4.0] /home/aykon/.gradle/caches/9.4.1/transforms/29d2fcb8a1cb32b17a6ac26018cda434/transformed/profileinstaller-1.4.0/AndroidManifest.xml:41:25-88
+105            </intent-filter>
+106            <intent-filter>
+106-->[androidx.profileinstaller:profileinstaller:1.4.0] /home/aykon/.gradle/caches/9.4.1/transforms/29d2fcb8a1cb32b17a6ac26018cda434/transformed/profileinstaller-1.4.0/AndroidManifest.xml:43:13-45:29
+107                <action android:name="androidx.profileinstaller.action.SKIP_FILE" />
+107-->[androidx.profileinstaller:profileinstaller:1.4.0] /home/aykon/.gradle/caches/9.4.1/transforms/29d2fcb8a1cb32b17a6ac26018cda434/transformed/profileinstaller-1.4.0/AndroidManifest.xml:44:17-85
+107-->[androidx.profileinstaller:profileinstaller:1.4.0] /home/aykon/.gradle/caches/9.4.1/transforms/29d2fcb8a1cb32b17a6ac26018cda434/transformed/profileinstaller-1.4.0/AndroidManifest.xml:44:25-82
+108            </intent-filter>
+109            <intent-filter>
+109-->[androidx.profileinstaller:profileinstaller:1.4.0] /home/aykon/.gradle/caches/9.4.1/transforms/29d2fcb8a1cb32b17a6ac26018cda434/transformed/profileinstaller-1.4.0/AndroidManifest.xml:46:13-48:29
+110                <action android:name="androidx.profileinstaller.action.SAVE_PROFILE" />
+110-->[androidx.profileinstaller:profileinstaller:1.4.0] /home/aykon/.gradle/caches/9.4.1/transforms/29d2fcb8a1cb32b17a6ac26018cda434/transformed/profileinstaller-1.4.0/AndroidManifest.xml:47:17-88
+110-->[androidx.profileinstaller:profileinstaller:1.4.0] /home/aykon/.gradle/caches/9.4.1/transforms/29d2fcb8a1cb32b17a6ac26018cda434/transformed/profileinstaller-1.4.0/AndroidManifest.xml:47:25-85
+111            </intent-filter>
+112            <intent-filter>
+112-->[androidx.profileinstaller:profileinstaller:1.4.0] /home/aykon/.gradle/caches/9.4.1/transforms/29d2fcb8a1cb32b17a6ac26018cda434/transformed/profileinstaller-1.4.0/AndroidManifest.xml:49:13-51:29
+113                <action android:name="androidx.profileinstaller.action.BENCHMARK_OPERATION" />
+113-->[androidx.profileinstaller:profileinstaller:1.4.0] /home/aykon/.gradle/caches/9.4.1/transforms/29d2fcb8a1cb32b17a6ac26018cda434/transformed/profileinstaller-1.4.0/AndroidManifest.xml:50:17-95
+113-->[androidx.profileinstaller:profileinstaller:1.4.0] /home/aykon/.gradle/caches/9.4.1/transforms/29d2fcb8a1cb32b17a6ac26018cda434/transformed/profileinstaller-1.4.0/AndroidManifest.xml:50:25-92
+114            </intent-filter>
+115        </receiver>
+116    </application>
+117
+118</manifest>

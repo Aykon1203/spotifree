@@ -9,11 +9,25 @@ import {
 } from '../audio/eqPresets';
 import { loadSavedLocalTracks, saveLocalTrackBlob } from '../storage/localAudioDb';
 import {
+  deletePersistedLyrics,
+  listWebDownloadedTrackIds,
+  loadLibrarySnapshot,
+  loadPersistedLyrics,
+  removeWebOfflineAudio,
+  saveLibrarySnapshot,
+  savePersistedLyrics,
+  saveWebOfflineAudio,
+  type RawNasTrackSnapshot,
+} from '../storage/offlineCache';
+import {
   Album,
   Artist,
   LibraryFilter,
   LibrarySort,
   LibraryViewMode,
+  ListeningPlayEvent,
+  ListeningStatsRange,
+  ListeningStatsSummary,
   NasStatus,
   PlaybackDevice,
   Playlist,
@@ -23,6 +37,19 @@ import {
   TrackLyricsState,
 } from '../types';
 import { parseLrc, splitPlainLyrics } from './lyricsLogic';
+import {
+  aggregateLocalStats,
+  clampCrossfadeSec,
+  partitionDuplicateTrackIds,
+} from './statsLogic';
+import {
+  getAndroidBridge,
+  isNativeAndroidApp,
+  resolveAbsoluteUrl,
+  setNativeCastingActive,
+  type NativeAndroidEventPayload,
+  type NativeAndroidEventType,
+} from '../native/androidBridge';
 import {
   buildPlaybackOrder,
   computeNextTrackOutcome,
@@ -89,6 +116,8 @@ interface PersistedState {
   eqEnabled?: boolean;
   eqPreset?: EqPresetId;
   eqBands?: number[];
+  normalizeVolume?: boolean;
+  crossfadeSec?: number;
   leftSidebarCollapsed: boolean;
   leftSidebarWidth: number;
   rightSidebarOpen: boolean;
@@ -104,6 +133,31 @@ interface PersistedState {
 
 const STORAGE_KEY = 'spotifree_xpui_state_v1';
 const PLAYBACK_POS_KEY = 'spotifree_playback_pos_v1';
+const LOCAL_STATS_KEY = 'spotifree_local_stats_v1';
+
+function loadLocalPlayEvents(): ListeningPlayEvent[] {
+  if (typeof window === 'undefined') return [];
+  try {
+    const raw = window.localStorage.getItem(LOCAL_STATS_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? (parsed as ListeningPlayEvent[]) : [];
+  } catch {
+    return [];
+  }
+}
+
+function appendLocalPlayEvent(ev: ListeningPlayEvent): void {
+  if (typeof window === 'undefined') return;
+  try {
+    const existing = loadLocalPlayEvents();
+    existing.push(ev);
+    const trimmed = existing.length > 2000 ? existing.slice(-2000) : existing;
+    window.localStorage.setItem(LOCAL_STATS_KEY, JSON.stringify(trimmed));
+  } catch {
+    // Ignore quota errors
+  }
+}
 
 interface SavedPlaybackPosition {
   trackId: string;
@@ -159,6 +213,8 @@ const DEFAULT_PERSISTED: PersistedState = {
   eqEnabled: false,
   eqPreset: 'flat',
   eqBands: [0, 0, 0, 0, 0],
+  normalizeVolume: true,
+  crossfadeSec: 0,
   leftSidebarCollapsed: false,
   leftSidebarWidth: 300,
   rightSidebarOpen: true,
@@ -276,7 +332,7 @@ export interface SpotiFreeContextValue {
   clearQueue: () => void;
   sampleSpectrum: (target: Uint8Array<ArrayBuffer>) => boolean;
 
-  // Equalizer
+  // Equalizer & Audio Enhancements
   eqEnabled: boolean;
   eqPreset: EqPresetId;
   eqBands: number[];
@@ -286,6 +342,36 @@ export interface SpotiFreeContextValue {
   selectEqPreset: (preset: EqPresetId) => void;
   setEqBandGain: (bandIndex: number, gainDb: number) => void;
   resetEq: () => void;
+  normalizeVolume: boolean;
+  setNormalizeVolume: (enabled: boolean) => void;
+  crossfadeSec: number;
+  setCrossfadeSec: (sec: number) => void;
+
+  // Duplicate Playlist Add Confirmation
+  pendingDuplicateAdd: {
+    playlistId: string;
+    playlistTitle: string;
+    trackIds: string[];
+    duplicateIds: string[];
+    newIds: string[];
+  } | null;
+  resolveDuplicateAdd: (choice: 'cancel' | 'new-only' | 'add-all') => void;
+
+  // Listening Stats & SpotiFree Wrapped
+  wrappedModalOpen: boolean;
+  setWrappedModalOpen: (open: boolean) => void;
+  fetchListeningStats: (range: ListeningStatsRange) => Promise<ListeningStatsSummary>;
+
+  // Offline Downloads
+  downloadedTrackIds: string[];
+  downloadingTrackIds: string[];
+  isTrackDownloaded: (trackId: string) => boolean;
+  isTrackDownloading: (trackId: string) => boolean;
+  areAllTracksDownloaded: (trackIds: string[]) => boolean;
+  downloadTrack: (trackId: string) => Promise<void>;
+  downloadTracks: (trackIds: string[], label?: string) => Promise<void>;
+  removeDownloadedTrack: (trackId: string) => Promise<void>;
+  removeDownloadedTracks: (trackIds: string[], label?: string) => Promise<void>;
 
   // Library & Playlists
   likedTrackIds: string[];
@@ -376,12 +462,31 @@ export const SpotiFreeProvider: React.FC<{ children: React.ReactNode }> = ({ chi
   );
 
   // Real local & Raspberry Pi NAS audio tracks only (no mock catalog!)
+  const initialSnapshot = useMemo(() => loadLibrarySnapshot(), []);
   const [deviceLocalTracks, setDeviceLocalTracks] = useState<Track[]>([]);
   const [nasTracks, setNasTracks] = useState<Track[]>([]);
-  const [nasStatus, setNasStatus] = useState<NasStatus | null>(null);
+  const [nasStatus, setNasStatus] = useState<NasStatus | null>(() =>
+    initialSnapshot?.status?.enabled ? initialSnapshot.status : null,
+  );
   const [nasSyncing, setNasSyncing] = useState<boolean>(false);
   const [nasBootDone, setNasBootDone] = useState<boolean>(false);
   const nasHydratedRef = useRef<boolean>(false);
+
+  // Offline downloads state (native Android app storage or web IndexedDB)
+  const [downloadedTrackIds, setDownloadedTrackIds] = useState<string[]>(() => {
+    const bridge = getAndroidBridge();
+    if (bridge?.getDownloadedTrackIds) {
+      try {
+        const parsed = JSON.parse(bridge.getDownloadedTrackIds());
+        if (Array.isArray(parsed)) return parsed.map(String);
+      } catch {
+        // Ignore parse error
+      }
+    }
+    return [];
+  });
+  const [downloadingTrackIds, setDownloadingTrackIds] = useState<string[]>([]);
+  const pendingNativeDownloadsRef = useRef<Map<string, (ok: boolean) => void>>(new Map());
 
   const localTracks = useMemo(
     () => (nasStatus?.enabled ? [...nasTracks, ...deviceLocalTracks] : deviceLocalTracks),
@@ -488,6 +593,26 @@ export const SpotiFreeProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       ? initial.eqBands.map((v) => clampEqGain(Number(v)))
       : [0, 0, 0, 0, 0],
   );
+  const [normalizeVolume, setNormalizeVolumeState] = useState<boolean>(
+    initial.normalizeVolume !== undefined ? Boolean(initial.normalizeVolume) : true,
+  );
+  const [crossfadeSec, setCrossfadeSecState] = useState<number>(() =>
+    clampCrossfadeSec(Number(initial.crossfadeSec || 0)),
+  );
+  const [pendingDuplicateAdd, setPendingDuplicateAdd] = useState<{
+    playlistId: string;
+    playlistTitle: string;
+    trackIds: string[];
+    duplicateIds: string[];
+    newIds: string[];
+  } | null>(null);
+  const [wrappedModalOpen, setWrappedModalOpen] = useState<boolean>(false);
+  const playStatsSessionRef = useRef<{
+    trackId: string;
+    accumSec: number;
+    logged: boolean;
+    lastMs: number;
+  }>({ trackId: '', accumSec: 0, logged: false, lastMs: 0 });
   const [eqModalOpen, setEqModalOpenState] = useState<boolean>(false);
   const eqModalOpenRef = useRef<boolean>(false);
   eqModalOpenRef.current = eqModalOpen;
@@ -498,6 +623,7 @@ export const SpotiFreeProvider: React.FC<{ children: React.ReactNode }> = ({ chi
   const [devicesRefreshing, setDevicesRefreshing] = useState<boolean>(false);
   const [transferringDeviceId, setTransferringDeviceId] = useState<string | null>(null);
   const remoteVolumeTimerRef = useRef<number | null>(null);
+  const remoteSeekTimerRef = useRef<number | null>(null);
   const lastRemoteTickRef = useRef<number>(0);
 
   const activeDevice = useMemo(() => {
@@ -531,6 +657,7 @@ export const SpotiFreeProvider: React.FC<{ children: React.ReactNode }> = ({ chi
   const [isStandalonePwa, setIsStandalonePwa] = useState<boolean>(() => {
     if (typeof window === 'undefined') return false;
     return (
+      isNativeAndroidApp() ||
       window.matchMedia?.('(display-mode: standalone)').matches === true ||
       Boolean((window.navigator as unknown as { standalone?: boolean }).standalone)
     );
@@ -687,6 +814,8 @@ export const SpotiFreeProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       eqEnabled,
       eqPreset,
       eqBands,
+      normalizeVolume,
+      crossfadeSec,
       leftSidebarCollapsed,
       leftSidebarWidth,
       rightSidebarOpen,
@@ -719,6 +848,8 @@ export const SpotiFreeProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     eqEnabled,
     eqPreset,
     eqBands,
+    normalizeVolume,
+    crossfadeSec,
     leftSidebarCollapsed,
     leftSidebarWidth,
     rightSidebarOpen,
@@ -974,10 +1105,44 @@ export const SpotiFreeProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     [showToast],
   );
 
+  const scheduleRemoteSeek = useCallback(
+    (targetId: string, sec: number) => {
+      if (targetId === 'local') return;
+      if (remoteSeekTimerRef.current !== null) {
+        window.clearTimeout(remoteSeekTimerRef.current);
+      }
+      remoteSeekTimerRef.current = window.setTimeout(() => {
+        remoteSeekTimerRef.current = null;
+        void fetch('/api/playback/control', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            targetId,
+            action: 'seek',
+            value: Math.max(0, sec),
+          }),
+        })
+          .then(async (res) => {
+            if (!res.ok) {
+              const data = (await res.json().catch(() => ({}))) as { error?: string };
+              showToast(data.error || 'Speaker seek failed');
+            }
+          })
+          .catch(() => {
+            showToast('Speaker unreachable');
+          });
+      }, 120);
+    },
+    [showToast],
+  );
+
   useEffect(() => {
     return () => {
       if (remoteVolumeTimerRef.current !== null) {
         window.clearTimeout(remoteVolumeTimerRef.current);
+      }
+      if (remoteSeekTimerRef.current !== null) {
+        window.clearTimeout(remoteSeekTimerRef.current);
       }
     };
   }, []);
@@ -1024,6 +1189,10 @@ export const SpotiFreeProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       trackId: string,
       positionSec: number,
     ): Promise<{ ok: boolean; volume?: number | null }> => {
+      if (remoteSeekTimerRef.current !== null) {
+        window.clearTimeout(remoteSeekTimerRef.current);
+        remoteSeekTimerRef.current = null;
+      }
       try {
         const res = await fetch('/api/playback/transfer', {
           method: 'POST',
@@ -1077,6 +1246,26 @@ export const SpotiFreeProvider: React.FC<{ children: React.ReactNode }> = ({ chi
   useEffect(() => {
     engineRef.current?.setEqualizer(eqEnabled, eqBands);
   }, [eqEnabled, eqBands]);
+
+  useEffect(() => {
+    engineRef.current?.setVolumeNormalization(normalizeVolume);
+  }, [normalizeVolume]);
+
+  useEffect(() => {
+    engineRef.current?.setCrossfadeSec(crossfadeSec);
+  }, [crossfadeSec]);
+
+  const setNormalizeVolume = useCallback(
+    (enabled: boolean) => {
+      setNormalizeVolumeState(enabled);
+      showToast(enabled ? 'Volume normalization enabled' : 'Volume normalization turned off');
+    },
+    [showToast],
+  );
+
+  const setCrossfadeSec = useCallback((sec: number) => {
+    setCrossfadeSecState(clampCrossfadeSec(sec));
+  }, []);
 
   const setEqEnabled = useCallback(
     (enabled: boolean) => {
@@ -1152,11 +1341,35 @@ export const SpotiFreeProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       lyrics: [],
       audioUrl: raw.audioUrl,
       coverUrl: raw.coverUrl,
+      normGainDb: typeof (raw as RawNasTrackSnapshot).normGainDb === 'number'
+        ? (raw as RawNasTrackSnapshot).normGainDb
+        : 0,
       isLocalFile: true,
       isNasTrack: true,
     }),
     [],
   );
+
+  // Hydrate instant library snapshot on mount (0ms startup + offline browsing)
+  useEffect(() => {
+    if (initialSnapshot?.tracks?.length) {
+      setNasTracks(initialSnapshot.tracks.map(mapNasTrack));
+    }
+  }, [initialSnapshot, mapNasTrack]);
+
+  // Hydrate web IndexedDB downloaded track IDs (when running outside Android APK)
+  useEffect(() => {
+    if (isNativeAndroidApp()) return;
+    let active = true;
+    void listWebDownloadedTrackIds().then((ids) => {
+      if (active && ids.length > 0) {
+        setDownloadedTrackIds(ids);
+      }
+    });
+    return () => {
+      active = false;
+    };
+  }, []);
 
   // Restore persisted IndexedDB local audio tracks on startup
   useEffect(() => {
@@ -1190,7 +1403,9 @@ export const SpotiFreeProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         if (active && tracksRes.ok) {
           const td = await tracksRes.json();
           if (Array.isArray(td.tracks)) {
-            setNasTracks(td.tracks.map(mapNasTrack));
+            const rawTracks = td.tracks as RawNasTrackSnapshot[];
+            setNasTracks(rawTracks.map(mapNasTrack));
+            saveLibrarySnapshot(status, rawTracks);
           }
         }
 
@@ -1441,7 +1656,148 @@ export const SpotiFreeProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         setIsPlaying(playing);
       }
     });
-  }, [advanceTrack, activeDeviceId]);
+    engineRef.current?.setOnCrossfadeTransition((nextTrack) => {
+      if (activeDeviceId === 'local') {
+        setUserQueue((prev) => (prev[0] === nextTrack.id ? prev.slice(1) : prev));
+        setCurrentTrackId(nextTrack.id);
+        setProgressSec(0);
+        setIsPlaying(true);
+        recordPlayed(nextTrack.id);
+        savePlaybackPositionNow(nextTrack.id, 0);
+      }
+    });
+  }, [advanceTrack, activeDeviceId, recordPlayed]);
+
+  // Track real play time & log to Pi listening stats once ≥30s (or ≥50% of short tracks, min 10s)
+  useEffect(() => {
+    if (!currentTrack || !isPlaying) {
+      playStatsSessionRef.current.lastMs = 0;
+      return;
+    }
+    if (playStatsSessionRef.current.trackId !== currentTrack.id) {
+      playStatsSessionRef.current = {
+        trackId: currentTrack.id,
+        accumSec: 0,
+        logged: false,
+        lastMs: Date.now(),
+      };
+    } else {
+      playStatsSessionRef.current.lastMs = Date.now();
+    }
+
+    const thresholdSec = Math.max(10, Math.min(30, Math.round((currentTrack.durationSec || 60) * 0.5)));
+    const timer = window.setInterval(() => {
+      const s = playStatsSessionRef.current;
+      if (s.trackId !== currentTrack.id) return;
+      const now = Date.now();
+      const deltaSec = s.lastMs > 0 ? Math.min(5, (now - s.lastMs) / 1000) : 1;
+      s.lastMs = now;
+      s.accumSec += deltaSec;
+
+      if (!s.logged && s.accumSec >= thresholdSec) {
+        s.logged = true;
+        const listenedSec = Math.round(
+          currentTrack.durationSec > 0 ? Math.max(s.accumSec, currentTrack.durationSec) : s.accumSec,
+        );
+        const ev: ListeningPlayEvent = {
+          trackId: currentTrack.id,
+          title: currentTrack.title,
+          artistName: currentTrack.artistName,
+          listenedSec,
+          ts: Date.now(),
+        };
+        appendLocalPlayEvent(ev);
+        if (nasStatus?.enabled) {
+          void fetch('/api/nas/stats/play', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(ev),
+          }).catch(() => {});
+        }
+      }
+    }, 1000);
+
+    return () => window.clearInterval(timer);
+  }, [currentTrack, isPlaying, nasStatus?.enabled]);
+
+  // Sync browsable library snapshot to Android Auto (when running inside Android APK)
+  useEffect(() => {
+    const bridge = getAndroidBridge();
+    if (!bridge?.syncAutoLibrary || allTracks.length === 0) return;
+    try {
+      const payload = {
+        tracks: allTracks
+          .filter((t) => t.audioUrl && !t.audioUrl.startsWith('blob:'))
+          .map((t) => ({
+            id: t.id,
+            title: t.title,
+            artist: t.artistName,
+            album: t.albumTitle,
+            url: resolveAbsoluteUrl(t.audioUrl),
+            coverUrl: resolveAbsoluteUrl(t.coverUrl),
+            durationSec: t.durationSec || 0,
+            normGainDb: typeof t.normGainDb === 'number' ? t.normGainDb : 0,
+          })),
+        likedTrackIds,
+        downloadedTrackIds,
+        playlists: customPlaylists.map((pl) => ({
+          id: pl.id,
+          title: pl.title,
+          trackIds: pl.trackIds,
+        })),
+      };
+      bridge.syncAutoLibrary(JSON.stringify(payload));
+    } catch {
+      // Non-fatal
+    }
+  }, [allTracks, likedTrackIds, downloadedTrackIds, customPlaylists]);
+
+  const fetchListeningStats = useCallback(
+    async (range: ListeningStatsRange): Promise<ListeningStatsSummary> => {
+      if (nasStatus?.enabled) {
+        try {
+          const res = await fetch(`/api/nas/stats?range=${encodeURIComponent(range)}`, {
+            cache: 'no-store',
+          });
+          if (res.ok) {
+            return (await res.json()) as ListeningStatsSummary;
+          }
+        } catch {
+          // Fall back to local events when offline
+        }
+      }
+      return aggregateLocalStats(loadLocalPlayEvents(), range);
+    },
+    [nasStatus?.enabled],
+  );
+
+  // Keep native Android APK casting flag, repeat mode, and pre-queued next track in sync
+  useEffect(() => {
+    setNativeCastingActive(activeDeviceId !== 'local');
+  }, [activeDeviceId]);
+
+  useEffect(() => {
+    engineRef.current?.setRepeatTrack(repeatMode === 'track');
+  }, [repeatMode]);
+
+  useEffect(() => {
+    if (activeDeviceId !== 'local' || !currentTrack || repeatMode === 'track') {
+      engineRef.current?.setNextTrack(null);
+      return;
+    }
+    const outcome = computeNextTrackOutcome({
+      currentTrackId: currentTrack.id,
+      playbackOrder,
+      userQueue,
+      repeatMode,
+      autoAdvance: true,
+    });
+    const nextTrack =
+      outcome.shouldPlay && outcome.nextTrackId && outcome.nextTrackId !== currentTrack.id
+        ? trackMap.get(outcome.nextTrackId) || null
+        : null;
+    engineRef.current?.setNextTrack(nextTrack);
+  }, [activeDeviceId, currentTrack, playbackOrder, userQueue, repeatMode, trackMap]);
 
   const playTrack = useCallback(
     (trackId: string, newContextIds?: string[], newContextLabel?: string, newContextPath?: string) => {
@@ -1584,12 +1940,12 @@ export const SpotiFreeProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       setProgressSec(sec);
       savePlaybackPositionNow(currentTrack.id, sec);
       if (activeDeviceId !== 'local') {
-        void sendRemoteControl(activeDeviceId, 'seek', sec);
+        scheduleRemoteSeek(activeDeviceId, sec);
         return;
       }
       engineRef.current?.seek(sec);
     },
-    [currentTrack, activeDeviceId, sendRemoteControl],
+    [currentTrack, activeDeviceId, scheduleRemoteSeek],
   );
 
   const setVolume = useCallback(
@@ -1911,17 +2267,24 @@ export const SpotiFreeProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     [currentPath, nasStatus?.enabled, navigate, showToast],
   );
 
-  const addTrackToPlaylist = useCallback(
-    (playlistId: string, trackId: string) => {
+  const appendTracksToPlaylistForce = useCallback(
+    (playlistId: string, idsToAppend: string[]) => {
+      if (idsToAppend.length === 0) return;
       setCustomPlaylists((prev) =>
-        prev.map((pl) => {
-          if (pl.id !== playlistId) return pl;
-          if (pl.trackIds.includes(trackId)) return pl;
-          return { ...pl, trackIds: [...pl.trackIds, trackId] };
-        }),
+        prev.map((pl) =>
+          pl.id === playlistId ? { ...pl, trackIds: [...pl.trackIds, ...idsToAppend] } : pl,
+        ),
       );
       const pl = playlistMap.get(playlistId);
-      showToast(pl ? `Added to "${pl.title}"` : 'Added to playlist');
+      showToast(
+        idsToAppend.length === 1
+          ? pl
+            ? `Added to "${pl.title}"`
+            : 'Added to playlist'
+          : pl
+            ? `Added ${idsToAppend.length} songs to "${pl.title}"`
+            : `Added ${idsToAppend.length} songs to playlist`,
+      );
     },
     [playlistMap, showToast],
   );
@@ -1929,25 +2292,45 @@ export const SpotiFreeProvider: React.FC<{ children: React.ReactNode }> = ({ chi
   const addTracksToPlaylist = useCallback(
     (playlistId: string, trackIds: string[]) => {
       if (trackIds.length === 0) return;
-      if (trackIds.length === 1) {
-        addTrackToPlaylist(playlistId, trackIds[0]);
+      const pl = playlistMap.get(playlistId);
+      if (!pl) return;
+      const { duplicates, uniqueNew } = partitionDuplicateTrackIds(pl.trackIds, trackIds);
+      if (duplicates.length > 0) {
+        setPendingDuplicateAdd({
+          playlistId,
+          playlistTitle: pl.title,
+          trackIds,
+          duplicateIds: duplicates,
+          newIds: uniqueNew,
+        });
         return;
       }
-      setCustomPlaylists((prev) =>
-        prev.map((pl) => {
-          if (pl.id !== playlistId) return pl;
-          const existing = new Set(pl.trackIds);
-          const nextToAdd = trackIds.filter((id) => !existing.has(id));
-          if (nextToAdd.length === 0) return pl;
-          return { ...pl, trackIds: [...pl.trackIds, ...nextToAdd] };
-        }),
-      );
-      const pl = playlistMap.get(playlistId);
-      showToast(
-        pl ? `Added ${trackIds.length} songs to "${pl.title}"` : `Added ${trackIds.length} songs to playlist`,
-      );
+      appendTracksToPlaylistForce(playlistId, uniqueNew);
     },
-    [addTrackToPlaylist, playlistMap, showToast],
+    [playlistMap, appendTracksToPlaylistForce],
+  );
+
+  const addTrackToPlaylist = useCallback(
+    (playlistId: string, trackId: string) => {
+      addTracksToPlaylist(playlistId, [trackId]);
+    },
+    [addTracksToPlaylist],
+  );
+
+  const resolveDuplicateAdd = useCallback(
+    (choice: 'cancel' | 'new-only' | 'add-all') => {
+      const pending = pendingDuplicateAdd;
+      setPendingDuplicateAdd(null);
+      if (!pending || choice === 'cancel') return;
+      if (choice === 'new-only') {
+        if (pending.newIds.length > 0) {
+          appendTracksToPlaylistForce(pending.playlistId, pending.newIds);
+        }
+      } else {
+        appendTracksToPlaylistForce(pending.playlistId, pending.trackIds);
+      }
+    },
+    [pendingDuplicateAdd, appendTracksToPlaylistForce],
   );
 
   const removeTrackFromPlaylist = useCallback(
@@ -2237,10 +2620,254 @@ export const SpotiFreeProvider: React.FC<{ children: React.ReactNode }> = ({ chi
   const refreshCurrentTrackLyrics = useCallback(() => {
     if (!currentTrack) return;
     lyricsCacheRef.current.delete(currentTrack.id);
+    void deletePersistedLyrics(currentTrack.id);
     setLyricsReloadNonce((n) => n + 1);
   }, [currentTrack]);
 
-  // Fetch synced/plain lyrics via /api/lyrics (without filtering by artist)
+  const fetchAndCacheLyrics = useCallback(
+    async (
+      track: Track,
+      opts?: { forceRefresh?: boolean; signal?: AbortSignal },
+    ): Promise<TrackLyricsState> => {
+      const forceRefresh = Boolean(opts?.forceRefresh);
+      if (!forceRefresh) {
+        const mem = lyricsCacheRef.current.get(track.id);
+        if (mem) return mem;
+        const persisted = await loadPersistedLyrics(track.id);
+        if (persisted) {
+          lyricsCacheRef.current.set(track.id, persisted);
+          return persisted;
+        }
+      }
+
+      const params = new URLSearchParams({
+        track_id: track.id,
+        track_name: track.title,
+      });
+      if (track.artistName) {
+        params.set('artist_name', track.artistName);
+      }
+      if (
+        track.albumTitle &&
+        track.albumTitle !== 'Pi NAS Storage' &&
+        track.albumTitle !== 'Local Files'
+      ) {
+        params.set('album_name', track.albumTitle);
+      }
+      if (track.durationSec > 0) {
+        params.set('duration', String(Math.round(track.durationSec)));
+      }
+      if (forceRefresh) {
+        params.set('refresh', '1');
+      }
+
+      const res = await fetch(`/api/lyrics?${params.toString()}`, {
+        signal: opts?.signal,
+        cache: 'no-store',
+      });
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const data = (await res.json()) as {
+        found?: boolean;
+        syncedLyrics?: string | null;
+        plainLyrics?: string | null;
+        instrumental?: boolean;
+        source?: string;
+      };
+
+      const src: TrackLyricsState['source'] =
+        data.source === 'cache' || data.source === 'cache-miss'
+          ? 'cache'
+          : data.source === 'lrclib' || data.source === 'lrclib-miss'
+            ? 'lrclib'
+            : 'none';
+
+      const syncedLines = parseLrc(data.syncedLyrics);
+      const plainLines = splitPlainLyrics(data.plainLyrics);
+
+      let nextState: TrackLyricsState;
+      if (syncedLines.length > 0) {
+        nextState = { status: 'synced', syncedLines, plainLines, source: src };
+      } else if (plainLines.length > 0) {
+        nextState = { status: 'plain', syncedLines: [], plainLines, source: src };
+      } else if (data.instrumental) {
+        nextState = { status: 'instrumental', syncedLines: [], plainLines: [], source: src };
+      } else {
+        nextState = { status: 'empty', syncedLines: [], plainLines: [], source: src };
+      }
+
+      if (data.source !== 'error') {
+        lyricsCacheRef.current.set(track.id, nextState);
+        void savePersistedLyrics(track.id, nextState);
+      }
+      return nextState;
+    },
+    [],
+  );
+
+  // Offline download management (Android native storage or web IndexedDB)
+  const downloadedSet = useMemo(() => new Set(downloadedTrackIds), [downloadedTrackIds]);
+  const downloadingSet = useMemo(() => new Set(downloadingTrackIds), [downloadingTrackIds]);
+
+  const isTrackDownloaded = useCallback(
+    (trackId: string) => downloadedSet.has(trackId),
+    [downloadedSet],
+  );
+
+  const isTrackDownloading = useCallback(
+    (trackId: string) => downloadingSet.has(trackId),
+    [downloadingSet],
+  );
+
+  const areAllTracksDownloaded = useCallback(
+    (trackIds: string[]) => trackIds.length > 0 && trackIds.every((id) => downloadedSet.has(id)),
+    [downloadedSet],
+  );
+
+  const downloadSingleTrackInternal = useCallback(
+    async (track: Track): Promise<boolean> => {
+      if (!track.audioUrl || track.audioUrl.startsWith('blob:')) return false;
+
+      // Warm cover thumbnails into Service Worker cover cache + persist lyrics offline
+      if (track.coverUrl) {
+        const sep = track.coverUrl.includes('?') ? '&' : '?';
+        void fetch(`${track.coverUrl}${sep}size=sm`).catch(() => {});
+        void fetch(`${track.coverUrl}${sep}size=md`).catch(() => {});
+      }
+      void fetchAndCacheLyrics(track).catch(() => {});
+
+      const bridge = getAndroidBridge();
+      if (bridge?.downloadTrack) {
+        const absUrl = resolveAbsoluteUrl(track.audioUrl);
+        return await new Promise<boolean>((resolve) => {
+          const timeoutId = window.setTimeout(() => {
+            pendingNativeDownloadsRef.current.delete(track.id);
+            resolve(false);
+          }, 120_000);
+          pendingNativeDownloadsRef.current.set(track.id, (ok) => {
+            window.clearTimeout(timeoutId);
+            resolve(ok);
+          });
+          bridge.downloadTrack!(track.id, absUrl);
+        });
+      }
+
+      // Web browser fallback: store audio blob in IndexedDB
+      try {
+        const res = await fetch(track.audioUrl);
+        if (!res.ok) return false;
+        const blob = await res.blob();
+        await saveWebOfflineAudio(track.id, blob);
+        engineRef.current?.setOfflineBlobUrl(track.id, blob);
+        return true;
+      } catch {
+        return false;
+      }
+    },
+    [fetchAndCacheLyrics],
+  );
+
+  const downloadTracks = useCallback(
+    async (trackIds: string[], label?: string) => {
+      const uniqueIds = Array.from(new Set(trackIds));
+      const targets = uniqueIds
+        .map((id) => trackMap.get(id))
+        .filter(
+          (t): t is Track =>
+            Boolean(t && t.audioUrl && !t.audioUrl.startsWith('blob:') && !downloadedSet.has(t.id)),
+        );
+
+      if (targets.length === 0) {
+        showToast(label ? `"${label}" is already downloaded` : 'Already downloaded');
+        return;
+      }
+
+      const targetIds = targets.map((t) => t.id);
+      setDownloadingTrackIds((prev) => Array.from(new Set([...prev, ...targetIds])));
+      showToast(
+        targets.length === 1
+          ? `Downloading "${targets[0].title}"…`
+          : label
+            ? `Downloading "${label}" (${targets.length} songs)…`
+            : `Downloading ${targets.length} songs…`,
+      );
+
+      let succeeded = 0;
+      // Download 2 tracks at a time to keep Pi responsive
+      let cursor = 0;
+      const worker = async () => {
+        while (cursor < targets.length) {
+          const idx = cursor++;
+          const trk = targets[idx];
+          const ok = await downloadSingleTrackInternal(trk);
+          setDownloadingTrackIds((prev) => prev.filter((id) => id !== trk.id));
+          if (ok) {
+            succeeded++;
+            setDownloadedTrackIds((prev) => (prev.includes(trk.id) ? prev : [...prev, trk.id]));
+          }
+        }
+      };
+
+      await Promise.all([worker(), targets.length > 1 ? worker() : Promise.resolve()]);
+
+      if (succeeded === targets.length) {
+        showToast(
+          targets.length === 1
+            ? `Downloaded "${targets[0].title}"`
+            : label
+              ? `Downloaded "${label}" (${succeeded} songs)`
+              : `Downloaded ${succeeded} songs`,
+        );
+      } else if (succeeded > 0) {
+        showToast(`Downloaded ${succeeded}/${targets.length} songs`);
+      } else {
+        showToast('Download failed — check connection to your Pi');
+      }
+    },
+    [trackMap, downloadedSet, downloadSingleTrackInternal, showToast],
+  );
+
+  const downloadTrack = useCallback(
+    async (trackId: string) => {
+      await downloadTracks([trackId]);
+    },
+    [downloadTracks],
+  );
+
+  const removeDownloadedTracks = useCallback(
+    async (trackIds: string[], label?: string) => {
+      const uniqueIds = Array.from(new Set(trackIds)).filter((id) => downloadedSet.has(id));
+      if (uniqueIds.length === 0) return;
+
+      const bridge = getAndroidBridge();
+      for (const id of uniqueIds) {
+        if (bridge?.removeDownloadedTrack) {
+          bridge.removeDownloadedTrack(id);
+        } else {
+          await removeWebOfflineAudio(id);
+          engineRef.current?.setOfflineBlobUrl(id, null);
+        }
+      }
+      const removeSet = new Set(uniqueIds);
+      setDownloadedTrackIds((prev) => prev.filter((id) => !removeSet.has(id)));
+      showToast(
+        label
+          ? `Removed downloads for "${label}"`
+          : uniqueIds.length === 1
+            ? 'Removed download'
+            : `Removed ${uniqueIds.length} downloads`,
+      );
+    },
+    [downloadedSet, showToast],
+  );
+
+  const removeDownloadedTrack = useCallback(
+    async (trackId: string) => {
+      await removeDownloadedTracks([trackId]);
+    },
+    [removeDownloadedTracks],
+  );
+
+  // Fetch synced/plain lyrics via RAM -> persistent IndexedDB -> /api/lyrics
   useEffect(() => {
     if (!currentTrack) {
       setCurrentTrackLyrics({
@@ -2267,68 +2894,11 @@ export const SpotiFreeProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       source: 'none',
     });
 
-    const params = new URLSearchParams({
-      track_id: currentTrack.id,
-      track_name: currentTrack.title,
-    });
-    if (currentTrack.artistName) {
-      params.set('artist_name', currentTrack.artistName);
-    }
-    if (
-      currentTrack.albumTitle &&
-      currentTrack.albumTitle !== 'Pi NAS Storage' &&
-      currentTrack.albumTitle !== 'Local Files'
-    ) {
-      params.set('album_name', currentTrack.albumTitle);
-    }
-    if (currentTrack.durationSec > 0) {
-      params.set('duration', String(Math.round(currentTrack.durationSec)));
-    }
-    if (forceRefresh) {
-      params.set('refresh', '1');
-    }
-
-    void fetch(`/api/lyrics?${params.toString()}`, {
-      signal: controller.signal,
-      cache: 'no-store',
-    })
-      .then(async (res) => {
-        if (!res.ok) throw new Error(`HTTP ${res.status}`);
-        return (await res.json()) as {
-          found?: boolean;
-          syncedLyrics?: string | null;
-          plainLyrics?: string | null;
-          instrumental?: boolean;
-          source?: string;
-        };
-      })
-      .then((data) => {
-        if (controller.signal.aborted) return;
-        const src: TrackLyricsState['source'] =
-          data.source === 'cache' || data.source === 'cache-miss'
-            ? 'cache'
-            : data.source === 'lrclib' || data.source === 'lrclib-miss'
-              ? 'lrclib'
-              : 'none';
-
-        const syncedLines = parseLrc(data.syncedLyrics);
-        const plainLines = splitPlainLyrics(data.plainLyrics);
-
-        let nextState: TrackLyricsState;
-        if (syncedLines.length > 0) {
-          nextState = { status: 'synced', syncedLines, plainLines, source: src };
-        } else if (plainLines.length > 0) {
-          nextState = { status: 'plain', syncedLines: [], plainLines, source: src };
-        } else if (data.instrumental) {
-          nextState = { status: 'instrumental', syncedLines: [], plainLines: [], source: src };
-        } else {
-          nextState = { status: 'empty', syncedLines: [], plainLines: [], source: src };
+    void fetchAndCacheLyrics(currentTrack, { forceRefresh, signal: controller.signal })
+      .then((nextState) => {
+        if (!controller.signal.aborted) {
+          setCurrentTrackLyrics(nextState);
         }
-
-        if (data.source !== 'error') {
-          lyricsCacheRef.current.set(currentTrack.id, nextState);
-        }
-        setCurrentTrackLyrics(nextState);
       })
       .catch(() => {
         if (controller.signal.aborted) return;
@@ -2343,13 +2913,121 @@ export const SpotiFreeProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     return () => {
       controller.abort();
     };
-  }, [
-    currentTrack,
-    lyricsReloadNonce,
-  ]);
+  }, [currentTrack, lyricsReloadNonce, fetchAndCacheLyrics]);
 
   // Sync phone lock-screen & Bluetooth headset controls via Media Session API
   useEffect(() => {
+    if (!isNativeAndroidApp() || typeof window === 'undefined') return;
+
+    window.__spotifreeNativeEvent = (
+      type: NativeAndroidEventType,
+      detail: NativeAndroidEventPayload,
+    ) => {
+      if (type === 'playState' && typeof detail?.playing === 'boolean') {
+        if (activeDeviceId === 'local') {
+          setIsPlaying(detail.playing);
+        }
+      } else if (type === 'trackTransition' && detail?.trackId) {
+        if (activeDeviceId === 'local') {
+          const next = trackMap.get(detail.trackId);
+          if (next) {
+            engineRef.current?.syncNativeTrack(next);
+            setUserQueue((prev) => (prev[0] === next.id ? prev.slice(1) : prev));
+            setCurrentTrackId(next.id);
+            setProgressSec(0);
+            setIsPlaying(true);
+            recordPlayed(next.id);
+            savePlaybackPositionNow(next.id, 0);
+          }
+        }
+      } else if (type === 'trackEnded') {
+        if (activeDeviceId === 'local') {
+          advanceTrack(true);
+        }
+      } else if (type === 'remoteNext') {
+        skipNext();
+      } else if (type === 'remotePrev') {
+        skipPrevious();
+      } else if (type === 'volumeStep' && typeof detail?.delta === 'number') {
+        if (activeDeviceId !== 'local') {
+          const nextVol = Math.max(
+            0,
+            Math.min(1, Math.round((effectiveVolume + detail.delta) * 100) / 100),
+          );
+          setVolume(nextVol);
+          showToast(`${activeDevice}: ${Math.round(nextVol * 100)}%`);
+        }
+      } else if (type === 'downloadProgress' && detail?.trackId) {
+        const resolver = pendingNativeDownloadsRef.current.get(detail.trackId);
+        if (resolver) {
+          pendingNativeDownloadsRef.current.delete(detail.trackId);
+          resolver(detail.status === 'done');
+        }
+      }
+    };
+
+    window.__spotifreeHandleBack = () => {
+      if (editingPlaylistId) {
+        setEditingPlaylistId(null);
+        return true;
+      }
+      if (deletingPlaylistId) {
+        setDeletingPlaylistId(null);
+        return true;
+      }
+      if (pendingDuplicateAdd) {
+        setPendingDuplicateAdd(null);
+        return true;
+      }
+      if (wrappedModalOpen) {
+        setWrappedModalOpen(false);
+        return true;
+      }
+      if (shortcutsModalOpen) {
+        setShortcutsModalOpen(false);
+        return true;
+      }
+      if (installModalOpen) {
+        setInstallModalOpen(false);
+        return true;
+      }
+      const st = window.history.state as { sfType?: string } | null;
+      if (st?.sfType === 'overlay' || eqModalOpenRef.current || mobilePlayerOpenRef.current) {
+        window.history.back();
+        return true;
+      }
+      if (historyIdxRef.current > 0) {
+        window.history.back();
+        return true;
+      }
+      return false;
+    };
+
+    return () => {
+      window.__spotifreeNativeEvent = undefined;
+      window.__spotifreeHandleBack = undefined;
+    };
+  }, [
+    activeDeviceId,
+    activeDevice,
+    effectiveVolume,
+    setVolume,
+    showToast,
+    trackMap,
+    recordPlayed,
+    advanceTrack,
+    skipNext,
+    skipPrevious,
+    editingPlaylistId,
+    deletingPlaylistId,
+    pendingDuplicateAdd,
+    wrappedModalOpen,
+    shortcutsModalOpen,
+    installModalOpen,
+  ]);
+
+  useEffect(() => {
+    if (isNativeAndroidApp()) return;
     if (!currentTrack || typeof navigator === 'undefined' || !('mediaSession' in navigator)) return;
     try {
       navigator.mediaSession.metadata = new MediaMetadata({
@@ -2521,6 +3199,25 @@ export const SpotiFreeProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     selectEqPreset,
     setEqBandGain,
     resetEq,
+    normalizeVolume,
+    setNormalizeVolume,
+    crossfadeSec,
+    setCrossfadeSec,
+    pendingDuplicateAdd,
+    resolveDuplicateAdd,
+    wrappedModalOpen,
+    setWrappedModalOpen,
+    fetchListeningStats,
+
+    downloadedTrackIds,
+    downloadingTrackIds,
+    isTrackDownloaded,
+    isTrackDownloading,
+    areAllTracksDownloaded,
+    downloadTrack,
+    downloadTracks,
+    removeDownloadedTrack,
+    removeDownloadedTracks,
 
     likedTrackIds,
     isTrackLiked,

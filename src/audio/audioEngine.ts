@@ -1,5 +1,8 @@
 import { Track } from '../types';
 import { EQ_BANDS, clampEqGain } from './eqPresets';
+import { getAndroidBridge, serializeTrackForNative } from '../native/androidBridge';
+import { getWebOfflineAudioBlob } from '../storage/offlineCache';
+import { clampCrossfadeSec, gainDbToLinear } from '../state/statsLogic';
 
 function midiToFreq(midi: number): number {
   return 440 * Math.pow(2, (midi - 69) / 12);
@@ -14,6 +17,7 @@ function midiToFreq(midi: number): number {
 export class SpotiFreeAudioEngine {
   private ctx: AudioContext | null = null;
   private inputNode: GainNode | null = null;
+  private normGainNode: GainNode | null = null;
   private eqFilters: BiquadFilterNode[] = [];
   private limiter: DynamicsCompressorNode | null = null;
   private masterGain: GainNode | null = null;
@@ -23,10 +27,22 @@ export class SpotiFreeAudioEngine {
   private htmlAudio: HTMLAudioElement | null = null;
   private htmlSourceNode: MediaElementAudioSourceNode | null = null;
   private loadedAudioUrl = '';
+  private usingNativeAndroid = false;
   private pendingSeekSec: number | null = null;
   private stallRetryTimer: number | null = null;
   private retryCount = 0;
   private readonly maxRetries = 5;
+  private webOfflineBlobUrls = new Map<string, string>();
+  private webPrefetchController: AbortController | null = null;
+  private lastPrefetchedTrackId = '';
+
+  private normalizeVolume = true;
+  private crossfadeSec = 0;
+  private repeatTrackMode = false;
+  private nextTrackForCrossfade: Track | null = null;
+  private crossfadeAudio: HTMLAudioElement | null = null;
+  private crossfadeTimerId: number | null = null;
+  private crossfadeActive = false;
 
   private currentTrack: Track | null = null;
   private isPlaying = false;
@@ -41,6 +57,7 @@ export class SpotiFreeAudioEngine {
   private timerId: number | null = null;
   private onEndedCallback: (() => void) | null = null;
   private onPlayStateChangeCallback: ((playing: boolean) => void) | null = null;
+  private onCrossfadeTransitionCallback: ((track: Track) => void) | null = null;
 
   public setOnEnded(cb: () => void): void {
     this.onEndedCallback = cb;
@@ -48,6 +65,10 @@ export class SpotiFreeAudioEngine {
 
   public setOnPlayStateChange(cb: (playing: boolean) => void): void {
     this.onPlayStateChangeCallback = cb;
+  }
+
+  public setOnCrossfadeTransition(cb: (track: Track) => void): void {
+    this.onCrossfadeTransitionCallback = cb;
   }
 
   private ensureContext(): AudioContext | null {
@@ -69,6 +90,9 @@ export class SpotiFreeAudioEngine {
       });
       this.inputNode = this.ctx.createGain();
       this.inputNode.gain.value = 1;
+
+      this.normGainNode = this.ctx.createGain();
+      this.normGainNode.gain.value = this.getTrackNormMultiplier(this.currentTrack);
 
       this.eqFilters = EQ_BANDS.map((band, idx) => {
         const filter = this.ctx!.createBiquadFilter();
@@ -100,7 +124,8 @@ export class SpotiFreeAudioEngine {
         prev.connect(filter);
         prev = filter;
       }
-      prev.connect(this.limiter);
+      prev.connect(this.normGainNode);
+      this.normGainNode.connect(this.limiter);
       this.limiter.connect(this.masterGain);
       this.masterGain.connect(this.analyser);
       this.analyser.connect(this.ctx.destination);
@@ -152,10 +177,143 @@ export class SpotiFreeAudioEngine {
     }, delayMs);
   }
 
+  private getTrackNormMultiplier(track: Track | null): number {
+    if (!this.normalizeVolume || !track || typeof track.normGainDb !== 'number') return 1;
+    return gainDbToLinear(track.normGainDb);
+  }
+
+  private applyNormalizationGain(): void {
+    const mult = this.getTrackNormMultiplier(this.currentTrack);
+    if (this.normGainNode && this.ctx) {
+      this.normGainNode.gain.setTargetAtTime(mult, this.ctx.currentTime, 0.03);
+    }
+    if (this.htmlAudio && !this.htmlSourceNode && !this.crossfadeActive) {
+      this.htmlAudio.volume = Math.max(0, Math.min(1, this.volume * Math.min(1, mult)));
+    }
+  }
+
+  private cancelWebCrossfade(): void {
+    this.crossfadeActive = false;
+    if (this.crossfadeTimerId !== null && typeof window !== 'undefined') {
+      window.clearInterval(this.crossfadeTimerId);
+      this.crossfadeTimerId = null;
+    }
+    if (this.crossfadeAudio) {
+      try {
+        this.crossfadeAudio.pause();
+        this.crossfadeAudio.src = '';
+        this.crossfadeAudio.remove();
+      } catch {
+        // Ignore cleanup errors
+      }
+      this.crossfadeAudio = null;
+    }
+    if (this.masterGain && this.ctx) {
+      this.masterGain.gain.setTargetAtTime(this.volume, this.ctx.currentTime, 0.02);
+    }
+    if (this.htmlAudio && !this.htmlSourceNode) {
+      const mult = this.getTrackNormMultiplier(this.currentTrack);
+      this.htmlAudio.volume = Math.max(0, Math.min(1, this.volume * Math.min(1, mult)));
+    }
+  }
+
+  private maybeStartWebCrossfade(): void {
+    if (
+      this.usingNativeAndroid ||
+      this.crossfadeActive ||
+      !this.isPlaying ||
+      this.crossfadeSec <= 0 ||
+      this.repeatTrackMode ||
+      !this.htmlAudio ||
+      !this.nextTrackForCrossfade?.audioUrl
+    ) {
+      return;
+    }
+    const dur =
+      Number.isFinite(this.htmlAudio.duration) && this.htmlAudio.duration > 0
+        ? this.htmlAudio.duration
+        : this.currentTrack?.durationSec || 0;
+    if (dur <= this.crossfadeSec + 2) return;
+    const remaining = dur - this.htmlAudio.currentTime;
+    if (remaining <= 0.35 || remaining > this.crossfadeSec) return;
+
+    const incoming = this.nextTrackForCrossfade;
+    const incomingUrl = this.webOfflineBlobUrls.get(incoming.id) || incoming.audioUrl!;
+    const fadeDurationMs = Math.max(400, Math.round(remaining * 1000));
+
+    this.crossfadeActive = true;
+    const nextEl = document.createElement('audio');
+    nextEl.preload = 'auto';
+    nextEl.crossOrigin = 'anonymous';
+    nextEl.setAttribute('playsinline', '');
+    nextEl.style.display = 'none';
+    nextEl.src = incomingUrl;
+    nextEl.volume = 0;
+    document.body?.appendChild(nextEl);
+    this.crossfadeAudio = nextEl;
+
+    const inBaseVol = Math.max(
+      0,
+      Math.min(1, this.volume * Math.min(1, this.getTrackNormMultiplier(incoming))),
+    );
+    const outBaseVol = Math.max(
+      0,
+      Math.min(1, this.volume * Math.min(1, this.getTrackNormMultiplier(this.currentTrack))),
+    );
+
+    const startedAt = performance.now();
+    void nextEl.play().catch(() => {
+      this.cancelWebCrossfade();
+    });
+
+    this.crossfadeTimerId = window.setInterval(() => {
+      if (!this.crossfadeActive || !this.crossfadeAudio || !this.htmlAudio) {
+        this.cancelWebCrossfade();
+        return;
+      }
+      const p = Math.min(1, (performance.now() - startedAt) / fadeDurationMs);
+      const outGain = Math.cos(p * Math.PI * 0.5);
+      const inGain = Math.sin(p * Math.PI * 0.5);
+
+      if (this.htmlSourceNode && this.masterGain && this.ctx) {
+        this.masterGain.gain.setTargetAtTime(this.volume * outGain, this.ctx.currentTime, 0.02);
+      } else {
+        this.htmlAudio.volume = Math.max(0, Math.min(1, outBaseVol * outGain));
+      }
+      this.crossfadeAudio.volume = Math.max(0, Math.min(1, inBaseVol * inGain));
+
+      if (p >= 1) {
+        const promotedPos = this.crossfadeAudio.currentTime || 0;
+        const promotedUrl = incomingUrl;
+        this.cancelWebCrossfade();
+
+        // Hand off seamlessly to primary <audio> element at the exact crossfaded timestamp
+        this.currentTrack = incoming;
+        this.positionSec = promotedPos;
+        this.pendingSeekSec = promotedPos > 0 ? promotedPos : null;
+        this.setupHtmlAudio(promotedUrl);
+        if (this.htmlAudio) {
+          if (this.htmlAudio.readyState >= 1) {
+            this.pendingSeekSec = null;
+            try {
+              this.htmlAudio.currentTime = promotedPos;
+            } catch {
+              // Ignore
+            }
+          }
+          this.applyNormalizationGain();
+          void this.htmlAudio.play().catch(() => {});
+        }
+        this.onCrossfadeTransitionCallback?.(incoming);
+      }
+    }, 50);
+  }
+
   public loadTrack(track: Track, autoPlay: boolean, startAtSec?: number): void {
     const sameTrack = this.currentTrack?.id === track.id;
     this.stopScheduler();
     this.clearStallRetry();
+    this.cancelWebCrossfade();
     this.retryCount = 0;
 
     // Do NOT call htmlAudio.pause() when transitioning directly to the next track with autoPlay=true,
@@ -179,8 +337,31 @@ export class SpotiFreeAudioEngine {
       this.pendingSeekSec = requestedPos;
     }
 
+    const nativeBridge = getAndroidBridge();
+    if (nativeBridge && track.audioUrl && !track.audioUrl.startsWith('blob:')) {
+      this.usingNativeAndroid = true;
+      if (this.htmlAudio) {
+        this.htmlAudio.pause();
+      }
+      this.pendingSeekSec = null;
+      this.isPlaying = autoPlay;
+      nativeBridge.setVolume(this.volume > 0 ? 1 : 0);
+      nativeBridge.setEqualizer(this.eqEnabled, JSON.stringify(this.eqGains));
+      nativeBridge.setVolumeNormalization?.(this.normalizeVolume);
+      nativeBridge.setCrossfadeSec?.(this.crossfadeSec);
+      nativeBridge.loadTrack(serializeTrackForNative(track), autoPlay, this.positionSec);
+      return;
+    }
+
+    if (this.usingNativeAndroid) {
+      nativeBridge?.pause();
+      this.usingNativeAndroid = false;
+    }
+
     if (track.audioUrl) {
-      this.setupHtmlAudio(track.audioUrl);
+      const cachedOfflineUrl = this.webOfflineBlobUrls.get(track.id);
+      const effectiveUrl = cachedOfflineUrl || track.audioUrl;
+      this.setupHtmlAudio(effectiveUrl);
       if (this.htmlAudio && !sameTrack) {
         if (this.htmlAudio.readyState >= 1) {
           this.pendingSeekSec = null;
@@ -190,6 +371,31 @@ export class SpotiFreeAudioEngine {
             this.pendingSeekSec = requestedPos > 0 ? requestedPos : null;
           }
         }
+      }
+
+      // If not yet in memory map on web, check IndexedDB offline store lazily (enables offline playback in browser)
+      if (!cachedOfflineUrl && !track.audioUrl.startsWith('blob:')) {
+        const expectedTrackId = track.id;
+        void getWebOfflineAudioBlob(expectedTrackId).then((blob) => {
+          if (!blob) return;
+          const objUrl = URL.createObjectURL(blob);
+          this.webOfflineBlobUrls.set(expectedTrackId, objUrl);
+          if (
+            this.currentTrack?.id === expectedTrackId &&
+            this.htmlAudio &&
+            this.loadedAudioUrl !== objUrl &&
+            this.htmlAudio.readyState < 2
+          ) {
+            const resumeAt = this.pendingSeekSec ?? this.positionSec;
+            this.pendingSeekSec = resumeAt > 0 ? resumeAt : null;
+            this.htmlAudio.src = objUrl;
+            this.loadedAudioUrl = objUrl;
+            this.htmlAudio.load();
+            if (this.isPlaying) {
+              void this.htmlAudio.play().catch(() => {});
+            }
+          }
+        });
       }
     }
 
@@ -252,6 +458,7 @@ export class SpotiFreeAudioEngine {
       this.htmlAudio.addEventListener('timeupdate', () => {
         if (this.htmlAudio && this.pendingSeekSec === null && Number.isFinite(this.htmlAudio.currentTime)) {
           this.positionSec = this.htmlAudio.currentTime;
+          this.maybeStartWebCrossfade();
         }
       });
 
@@ -295,11 +502,90 @@ export class SpotiFreeAudioEngine {
       this.loadedAudioUrl = resolvedUrl;
     }
     this.connectHtmlAudioToGraph(this.eqEnabled);
+    this.applyNormalizationGain();
+  }
+
+  public setVolumeNormalization(enabled: boolean): void {
+    this.normalizeVolume = Boolean(enabled);
+    getAndroidBridge()?.setVolumeNormalization?.(this.normalizeVolume);
+    this.applyNormalizationGain();
+  }
+
+  public setCrossfadeSec(sec: number): void {
+    this.crossfadeSec = clampCrossfadeSec(sec);
+    if (this.crossfadeSec === 0) {
+      this.cancelWebCrossfade();
+    }
+    getAndroidBridge()?.setCrossfadeSec?.(this.crossfadeSec);
+  }
+
+  public syncNativeTrack(track: Track): void {
+    this.currentTrack = track;
+    this.positionSec = 0;
+    this.pendingSeekSec = null;
+    this.isPlaying = true;
+    this.usingNativeAndroid = true;
+  }
+
+  public setOfflineBlobUrl(trackId: string, blob: Blob | null): void {
+    const prev = this.webOfflineBlobUrls.get(trackId);
+    if (prev) {
+      URL.revokeObjectURL(prev);
+      this.webOfflineBlobUrls.delete(trackId);
+    }
+    if (blob) {
+      this.webOfflineBlobUrls.set(trackId, URL.createObjectURL(blob));
+    }
+  }
+
+  public setNextTrack(track: Track | null): void {
+    this.nextTrackForCrossfade = track;
+    const nativeBridge = getAndroidBridge();
+    if (nativeBridge) {
+      if (track && track.audioUrl && !track.audioUrl.startsWith('blob:')) {
+        nativeBridge.setNextTrack(serializeTrackForNative(track));
+      } else {
+        nativeBridge.setNextTrack('');
+      }
+      return;
+    }
+
+    // Web next-track pre-buffering: warm the first 512 KB range of the upcoming track
+    if (this.webPrefetchController) {
+      this.webPrefetchController.abort();
+      this.webPrefetchController = null;
+    }
+    if (
+      !track ||
+      !track.audioUrl ||
+      track.audioUrl.startsWith('blob:') ||
+      this.webOfflineBlobUrls.has(track.id) ||
+      this.lastPrefetchedTrackId === track.id
+    ) {
+      return;
+    }
+    this.lastPrefetchedTrackId = track.id;
+    const ctrl = new AbortController();
+    this.webPrefetchController = ctrl;
+    void fetch(track.audioUrl, {
+      headers: { Range: 'bytes=0-524287' },
+      signal: ctrl.signal,
+    }).catch(() => {});
+  }
+
+  public setRepeatTrack(repeatOne: boolean): void {
+    this.repeatTrackMode = Boolean(repeatOne);
+    getAndroidBridge()?.setRepeatTrack(this.repeatTrackMode);
   }
 
   public setEqualizer(enabled: boolean, gains: number[]): void {
     this.eqEnabled = Boolean(enabled);
     this.eqGains = EQ_BANDS.map((_, i) => clampEqGain(gains[i] ?? 0));
+
+    const nativeBridge = getAndroidBridge();
+    if (nativeBridge) {
+      nativeBridge.setEqualizer(this.eqEnabled, JSON.stringify(this.eqGains));
+    }
 
     if (this.eqEnabled && this.htmlAudio && !this.htmlSourceNode) {
       this.connectHtmlAudioToGraph(true);
@@ -320,6 +606,16 @@ export class SpotiFreeAudioEngine {
     this.isPlaying = true;
     this.lastTickMs = performance.now();
 
+    if (this.usingNativeAndroid) {
+      const nativeBridge = getAndroidBridge();
+      if (nativeBridge) {
+        nativeBridge.setVolume(this.volume > 0 ? 1 : 0);
+        nativeBridge.play();
+        this.stopScheduler();
+        return;
+      }
+    }
+
     if (this.currentTrack.audioUrl && this.htmlAudio) {
       // Avoid creating/resuming AudioContext on mobile unless EQ is active so the OS
       // hardware media pipeline stays active indefinitely in the background.
@@ -327,7 +623,10 @@ export class SpotiFreeAudioEngine {
         this.ensureContext();
       }
       this.connectHtmlAudioToGraph(this.eqEnabled);
-      this.htmlAudio.volume = this.htmlSourceNode ? 1 : this.volume;
+      this.applyNormalizationGain();
+      if (this.htmlSourceNode) {
+        this.htmlAudio.volume = 1;
+      }
       if (this.pendingSeekSec !== null && this.htmlAudio.readyState >= 1) {
         const target = this.pendingSeekSec;
         this.pendingSeekSec = null;
@@ -358,7 +657,20 @@ export class SpotiFreeAudioEngine {
 
   public pause(): void {
     this.clearStallRetry();
+    this.cancelWebCrossfade();
     this.isPlaying = false;
+    if (this.usingNativeAndroid) {
+      const nativeBridge = getAndroidBridge();
+      if (nativeBridge) {
+        const pos = nativeBridge.getPositionSec();
+        if (typeof pos === 'number' && Number.isFinite(pos)) {
+          this.positionSec = pos;
+        }
+        nativeBridge.pause();
+      }
+      this.stopScheduler();
+      return;
+    }
     if (this.htmlAudio && this.currentTrack?.audioUrl) {
       if (Number.isFinite(this.htmlAudio.currentTime)) {
         this.positionSec = this.htmlAudio.currentTime;
@@ -370,8 +682,14 @@ export class SpotiFreeAudioEngine {
 
   public seek(timeSec: number): void {
     if (!this.currentTrack) return;
+    this.cancelWebCrossfade();
     const clamped = Math.max(0, Math.min(this.currentTrack.durationSec, timeSec));
     this.positionSec = clamped;
+
+    if (this.usingNativeAndroid) {
+      getAndroidBridge()?.seekTo(clamped);
+      return;
+    }
 
     if (this.currentTrack.audioUrl && this.htmlAudio) {
       if (this.htmlAudio.readyState >= 1) {
@@ -392,15 +710,27 @@ export class SpotiFreeAudioEngine {
 
   public setVolume(vol: number): void {
     this.volume = Math.max(0, Math.min(1, vol));
-    if (this.masterGain && this.ctx) {
+    if (this.usingNativeAndroid) {
+      getAndroidBridge()?.setVolume(this.volume > 0 ? 1 : 0);
+    }
+    if (this.masterGain && this.ctx && !this.crossfadeActive) {
       this.masterGain.gain.setTargetAtTime(this.volume, this.ctx.currentTime, 0.015);
     }
-    if (this.htmlAudio && !this.htmlSourceNode) {
-      this.htmlAudio.volume = this.volume;
+    if (this.htmlAudio && !this.htmlSourceNode && !this.crossfadeActive) {
+      const mult = this.getTrackNormMultiplier(this.currentTrack);
+      this.htmlAudio.volume = Math.max(0, Math.min(1, this.volume * Math.min(1, mult)));
     }
   }
 
   public getCurrentTime(): number {
+    if (this.usingNativeAndroid) {
+      const pos = getAndroidBridge()?.getPositionSec();
+      if (typeof pos === 'number' && Number.isFinite(pos)) {
+        this.positionSec = pos;
+        return pos;
+      }
+      return this.positionSec;
+    }
     if (this.pendingSeekSec !== null) {
       return this.pendingSeekSec;
     }

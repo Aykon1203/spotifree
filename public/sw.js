@@ -1,4 +1,7 @@
-const CACHE_NAME = 'spotifree-pwa-v30';
+const CACHE_NAME = 'spotifree-pwa-v34';
+const COVER_CACHE_NAME = 'spotifree-covers-v1';
+const MAX_CACHED_COVERS = 400;
+
 const APP_SHELL = [
   '/',
   '/index.html',
@@ -8,6 +11,19 @@ const APP_SHELL = [
   '/icons/icon-maskable-512.png',
   '/icons/apple-touch-icon.png',
 ];
+
+async function trimCoverCache() {
+  try {
+    const cache = await caches.open(COVER_CACHE_NAME);
+    const keys = await cache.keys();
+    if (keys.length > MAX_CACHED_COVERS) {
+      const excess = keys.length - MAX_CACHED_COVERS;
+      await Promise.all(keys.slice(0, excess).map((k) => cache.delete(k)));
+    }
+  } catch {
+    // Ignore cache trim errors
+  }
+}
 
 self.addEventListener('install', (event) => {
   event.waitUntil(
@@ -23,7 +39,11 @@ self.addEventListener('activate', (event) => {
     caches
       .keys()
       .then((keys) =>
-        Promise.all(keys.filter((k) => k !== CACHE_NAME).map((k) => caches.delete(k))),
+        Promise.all(
+          keys
+            .filter((k) => k !== CACHE_NAME && k !== COVER_CACHE_NAME)
+            .map((k) => caches.delete(k)),
+        ),
       )
       .then(() => self.clients.claim()),
   );
@@ -36,7 +56,28 @@ self.addEventListener('fetch', (event) => {
   const url = new URL(req.url);
   if (url.origin !== self.location.origin) return;
 
-  // Never intercept live Pi NAS API or HTTP 206 audio streams
+  // Cache-first persistent storage for album & playlist cover art (including ?size=sm|md thumbnails)
+  if (
+    url.pathname.startsWith('/api/nas/cover/') ||
+    url.pathname.startsWith('/api/nas/playlist-cover/')
+  ) {
+    event.respondWith(
+      caches.open(COVER_CACHE_NAME).then((cache) =>
+        cache.match(req).then((cached) => {
+          if (cached) return cached;
+          return fetch(req).then((res) => {
+            if (res && res.status === 200) {
+              cache.put(req, res.clone()).then(() => trimCoverCache());
+            }
+            return res;
+          });
+        }),
+      ),
+    );
+    return;
+  }
+
+  // Never intercept other live Pi NAS APIs or HTTP 206 audio streams
   if (url.pathname.startsWith('/api/')) return;
 
   if (req.mode === 'navigate') {
